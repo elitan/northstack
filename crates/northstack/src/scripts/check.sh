@@ -25,10 +25,12 @@ fi
 
 MODE="check"
 RELOAD=1
+RUN_E2E=0
 for arg in "$@"; do
   case "$arg" in
     --full) MODE="full" ;;
     --ci) MODE="ci"; RELOAD=0 ;;
+    --e2e) RUN_E2E=1 ;;
     --no-reload) RELOAD=0 ;;
     *) echo "unknown argument: $arg" >&2; exit 2 ;;
   esac
@@ -142,6 +144,10 @@ typecheck() {
 web_build() {
   (cd web && bunx vite build --logLevel error)
 }
+web_build_and_e2e() {
+  (cd web && bunx vite build --logLevel error) &&
+    E2E_SKIP_BUILD=1 "$NORTHSTACK" e2e
+}
 
 if [[ $MODE == "check" ]]; then
   step typecheck \
@@ -158,9 +164,14 @@ if [[ $MODE == "check" ]]; then
   exit 0
 fi
 
-# Overlap read-only / frontend checks with Cargo lint (they don't contend on target/).
+# Overlap read-only / frontend checks (and optional e2e) with Cargo lint/test
+# since none of them contend on Cargo's target/ lock or target/debug/app.
 bg_start typecheck typecheck
-bg_start build web_build
+if [[ $RUN_E2E == 1 ]]; then
+  bg_start e2e web_build_and_e2e
+else
+  bg_start build web_build
+fi
 if [[ $MODE == "ci" ]]; then
   bg_start format cargo fmt --all --check
 else
@@ -225,6 +236,10 @@ else
     sqlx_cache
 fi
 
-bg_wait build "The frontend build failed; see the error above."
+if [[ $RUN_E2E == 1 ]]; then
+  bg_wait e2e "The frontend build or browser E2E tests failed; see the output above."
+else
+  bg_wait build "The frontend build failed; see the error above."
+fi
 
 printf '\nall checks passed in %ss\n' "$(( $(date +%s) - START ))"

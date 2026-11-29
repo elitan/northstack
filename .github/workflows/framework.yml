@@ -47,28 +47,32 @@ jobs:
         with:
           path: |
             ~/.cargo/bin
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/src
             ~/.cargo/git
             target
-          key: rust-guide-${{ runner.os }}-${{ steps.rust.outputs.id }}-${{ hashFiles('**/Cargo.toml', 'Cargo.lock', '.cargo/config.toml') }}-${{ hashFiles('crates/**/src/**', 'crates/**/migrations/**', 'crates/northstack/GUIDE.md', 'crates/northstack/CHANGELOG.md', 'server/src/**', 'server/build.rs', 'server/migrations/**', 'server/tests/**', 'server/sqlx.toml', 'cli/src/**', 'scripts/guide_test.py') }}
+          key: rust-guide-v2-${{ runner.os }}-${{ steps.rust.outputs.id }}-${{ hashFiles('**/Cargo.toml', 'Cargo.lock', '.cargo/config.toml') }}-${{ hashFiles('crates/**/src/**', 'crates/**/migrations/**', 'crates/northstack/GUIDE.md', 'crates/northstack/CHANGELOG.md', 'server/src/**', 'server/build.rs', 'server/migrations/**', 'server/tests/**', 'server/sqlx.toml', 'cli/src/**', 'scripts/guide_test.py') }}
           restore-keys: |
-            rust-guide-${{ runner.os }}-${{ steps.rust.outputs.id }}-${{ hashFiles('**/Cargo.toml', 'Cargo.lock', '.cargo/config.toml') }}-
-            rust-guide-${{ runner.os }}-${{ steps.rust.outputs.id }}-
+            rust-guide-v2-${{ runner.os }}-${{ steps.rust.outputs.id }}-${{ hashFiles('**/Cargo.toml', 'Cargo.lock', '.cargo/config.toml') }}-
+            rust-guide-v2-${{ runner.os }}-${{ steps.rust.outputs.id }}-
       - name: Restore unchanged source mtimes
         run: |
           python3 - <<'PY'
           import hashlib, json, os, pathlib
           p = pathlib.Path("target/.src-mtimes.json")
           if not p.is_file():
+              print("no cached mtimes")
               raise SystemExit(0)
           meta = json.loads(p.read_text())
           files = meta.get("files", {})
           dirs = meta.get("dirs", {})
           matched_dirs = set(dirs)
+          restored = 0
           for rel, (digest, mtime_ns) in files.items():
               f = pathlib.Path(rel)
               if f.is_file() and hashlib.sha256(f.read_bytes()).hexdigest() == digest:
                   os.utime(f, ns=(mtime_ns, mtime_ns))
+                  restored += 1
               else:
                   for parent in f.parents:
                       matched_dirs.discard(parent.as_posix())
@@ -79,6 +83,7 @@ jobs:
                   actual = sum(1 for x in d.iterdir() if x.is_file())
                   if actual == expected:
                       os.utime(d, ns=(dirs[rel]["mtime_ns"], dirs[rel]["mtime_ns"]))
+          print(f"restored mtimes for {restored}/{len(files)} tracked files")
           PY
       - uses: oven-sh/setup-bun@v2
       - name: Check cached CLI tools
@@ -99,7 +104,8 @@ jobs:
       # guide's feature walkthrough works in it exactly as written.
       - run: python3 scripts/guide_test.py
       # The crate packages and builds on its own, as crates.io will see it.
-      - run: cargo publish -p northstack --dry-run
+      # Reuse the workspace's opt-level=1 dependency artifacts in target/.
+      - run: cargo --config 'profile.dev.package."*".opt-level=1' publish -p northstack --dry-run
       - name: Prepare Rust cache
         if: steps.rust-cache.outputs.cache-hit != 'true'
         run: |

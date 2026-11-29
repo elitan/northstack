@@ -18,11 +18,11 @@ version's section (`python3 scripts/release.py`).
   `cargo sqlx prepare`, run `gen-ts` directly against the compiled binary,
   only trigger `server/build.rs` on `web/dist` changes in release builds,
   install headless Chromium (`--only-shell`) in `just e2e` when running
-  headless, overlap frontend/format checks with `cargo clippy` in `just verify`
-  / `just ci`, support `E2E_SKIP_BUILD=1` and faster readiness polling in
-  `just e2e`, and optimize `.github/workflows/ci.yml` with `mold`,
-  `CARGO_PROFILE_DEV_DEBUG=0`, multi-tier Rust caching with content-hashed
-  mtime restoration, and Playwright caching.
+  headless, overlap frontend/format (and optional `--e2e`) checks with Cargo
+  lint/test in `just verify` / `just ci`, support `E2E_SKIP_BUILD=1` and faster
+  readiness polling in `just e2e`, and optimize `.github/workflows/ci.yml` with
+  `mold`, `CARGO_PROFILE_DEV_DEBUG=0`, multi-tier Rust caching with
+  content-hashed mtime restoration, Playwright caching, and overlapped E2E.
 
   **Upgrade:** nothing to do.
 

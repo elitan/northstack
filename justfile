@@ -19,8 +19,8 @@ verify:
     @{{ns}} check --full
 
 # CI: like verify, but fails if generated files are stale instead of writing them.
-ci:
-    @{{ns}} check --ci
+ci *args:
+    @{{ns}} check --ci {{args}}
 
 # Local dev environment in the background: api on :3000, Vite on :5173 (the
 # database is a file, no server). Returns once both are ready. `just check` reloads the api.

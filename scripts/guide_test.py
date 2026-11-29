@@ -132,12 +132,14 @@ def main() -> None:
     code, out = sh(f"cargo run -q -p northstack --bin northstack -- new {shlex.quote(str(app))} --local {shlex.quote(str(ROOT))}", ROOT, env)
     if code:
         fail("northstack new", out, "`northstack new` failed; see crates/northstack/src/cli.rs (new_app).", tmp)
+    ok("northstack new", t0)
     if (ROOT / "web/node_modules").is_dir():
         (app / "web/node_modules").symlink_to(ROOT / "web/node_modules")
     else:
         code, out = sh("cd web && bun install --frozen-lockfile", app, env)
         if code:
             fail("setup", out, "bun install failed in the new app.", tmp)
+    t0 = time.time()
     code, out = sh("just check", app, env)
     if code or "all checks passed" not in out:
         fail("just check in a new app", out,

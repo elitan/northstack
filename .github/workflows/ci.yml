@@ -36,28 +36,32 @@ jobs:
         with:
           path: |
             ~/.cargo/bin
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/src
             ~/.cargo/git
             target
-          key: rust-ci-${{ runner.os }}-${{ steps.rust.outputs.id }}-${{ hashFiles('**/Cargo.toml', 'Cargo.lock', '.cargo/config.toml') }}-${{ hashFiles('crates/**/src/**', 'crates/**/migrations/**', 'crates/northstack/GUIDE.md', 'crates/northstack/CHANGELOG.md', 'server/src/**', 'server/build.rs', 'server/migrations/**', 'server/tests/**', 'server/sqlx.toml', 'cli/src/**') }}
+          key: rust-ci-v2-${{ runner.os }}-${{ steps.rust.outputs.id }}-${{ hashFiles('**/Cargo.toml', 'Cargo.lock', '.cargo/config.toml') }}-${{ hashFiles('crates/**/src/**', 'crates/**/migrations/**', 'crates/northstack/GUIDE.md', 'crates/northstack/CHANGELOG.md', 'server/src/**', 'server/build.rs', 'server/migrations/**', 'server/tests/**', 'server/sqlx.toml', 'cli/src/**') }}
           restore-keys: |
-            rust-ci-${{ runner.os }}-${{ steps.rust.outputs.id }}-${{ hashFiles('**/Cargo.toml', 'Cargo.lock', '.cargo/config.toml') }}-
-            rust-ci-${{ runner.os }}-${{ steps.rust.outputs.id }}-
+            rust-ci-v2-${{ runner.os }}-${{ steps.rust.outputs.id }}-${{ hashFiles('**/Cargo.toml', 'Cargo.lock', '.cargo/config.toml') }}-
+            rust-ci-v2-${{ runner.os }}-${{ steps.rust.outputs.id }}-
       - name: Restore unchanged source mtimes
         run: |
           python3 - <<'PY'
           import hashlib, json, os, pathlib
           p = pathlib.Path("target/.src-mtimes.json")
           if not p.is_file():
+              print("no cached mtimes")
               raise SystemExit(0)
           meta = json.loads(p.read_text())
           files = meta.get("files", {})
           dirs = meta.get("dirs", {})
           matched_dirs = set(dirs)
+          restored = 0
           for rel, (digest, mtime_ns) in files.items():
               f = pathlib.Path(rel)
               if f.is_file() and hashlib.sha256(f.read_bytes()).hexdigest() == digest:
                   os.utime(f, ns=(mtime_ns, mtime_ns))
+                  restored += 1
               else:
                   for parent in f.parents:
                       matched_dirs.discard(parent.as_posix())
@@ -68,6 +72,7 @@ jobs:
                   actual = sum(1 for x in d.iterdir() if x.is_file())
                   if actual == expected:
                       os.utime(d, ns=(dirs[rel]["mtime_ns"], dirs[rel]["mtime_ns"]))
+          print(f"restored mtimes for {restored}/{len(files)} tracked files")
           PY
       - uses: oven-sh/setup-bun@v2
       - name: Check cached CLI tools
@@ -93,15 +98,12 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.pw-ver.outputs.version }}-shell
-      # Migrates a fresh database, then verifies every generated file is up to
-      # date and runs format, lint, tests and the frontend build.
-      - run: just ci
-      # Browser smoke tests: the real binary (frontend already built by `just ci`).
       - if: steps.pw-cache.outputs.cache-hit != 'true'
         run: cd web && bunx playwright install chromium --only-shell
-      - run: just e2e
-        env:
-          E2E_SKIP_BUILD: "1"
+      # Migrates a fresh database, verifies generated files, builds the binary
+      # and frontend, then runs format, lint, Rust tests, sqlx-cache and
+      # headless Chromium E2E tests in parallel.
+      - run: just ci --e2e
       - name: Prepare Rust cache
         if: steps.rust-cache.outputs.cache-hit != 'true'
         run: |

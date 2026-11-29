@@ -81,6 +81,9 @@ enum Cmd {
         /// Like --full, but fail on stale generated files instead of writing them.
         #[arg(long, conflicts_with = "full")]
         ci: bool,
+        /// Also run browser E2E tests in parallel with lint/test/sqlx-cache (with --full or --ci).
+        #[arg(long)]
+        e2e: bool,
         /// Don't restart the running dev api.
         #[arg(long)]
         no_reload: bool,
@@ -190,6 +193,7 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Check {
             full,
             ci,
+            e2e,
             no_reload,
         } => {
             let mut args = vec![];
@@ -198,6 +202,9 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
             }
             if *ci {
                 args.push("--ci");
+            }
+            if *e2e {
+                args.push("--e2e");
             }
             if *no_reload {
                 args.push("--no-reload");
