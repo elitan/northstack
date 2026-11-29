@@ -10,6 +10,13 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- The frontend router no longer crashes on malformed percent-encoded URLs or
+  paths starting with `//`, and lets same-page `#hash` links scroll natively;
+  the RPC client falls back cleanly when a non-2xx JSON response isn't an
+  `RpcError`.
+
+  **Upgrade:** nothing to do.
+
 - `just check` now installs missing `web/node_modules` outside CI, finds
   Homebrew's keg-only `rustup` on macOS, and counts filtered diagnostic lines
   accurately; `just remove-example` only removes the example migration and

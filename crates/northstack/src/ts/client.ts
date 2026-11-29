@@ -55,11 +55,21 @@ export async function call<K extends ProcedureName>(
     signal: init?.signal,
   });
   if (!res.ok) {
-    let error: RpcError;
+    let error: RpcError = { code: "INTERNAL", message: `HTTP ${res.status}` };
     try {
-      error = (await res.json()) as RpcError;
+      const body: unknown = await res.json();
+      if (
+        body !== null &&
+        typeof body === "object" &&
+        "code" in body &&
+        typeof body.code === "string" &&
+        "message" in body &&
+        typeof body.message === "string"
+      ) {
+        error = body as RpcError;
+      }
     } catch {
-      error = { code: "INTERNAL", message: `HTTP ${res.status}` };
+      // Non-JSON response (e.g. a proxy error page): keep the fallback above.
     }
     throw new RpcClientError(name, res.status, error);
   }

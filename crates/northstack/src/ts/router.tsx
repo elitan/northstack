@@ -65,7 +65,12 @@ const routes: Route[] = Object.entries(pageFiles)
   });
 
 function match(pathname: string): { route: Route; params: Record<string, string> } | null {
-  const parts = pathname.split("/").filter(Boolean).map(decodeURIComponent);
+  let parts: string[];
+  try {
+    parts = pathname.split("/").filter(Boolean).map(decodeURIComponent);
+  } catch {
+    return null;
+  }
   for (const route of routes) {
     if (route.pattern.length !== parts.length) continue;
     const params: Record<string, string> = {};
@@ -95,6 +100,11 @@ const subscribe = (l: () => void) => {
 };
 const currentUrl = () => location.pathname + location.search;
 
+function splitUrl(url: string): { pathname: string; search: string } {
+  const i = url.indexOf("?");
+  return i === -1 ? { pathname: url, search: "" } : { pathname: url.slice(0, i), search: url.slice(i) };
+}
+
 /** Go to another page without a full reload. `navigate("?q=milk")` changes only the search. */
 export function navigate(href: string, options?: { replace?: boolean }): void {
   const url = new URL(href, location.href);
@@ -109,12 +119,12 @@ export function navigate(href: string, options?: { replace?: boolean }): void {
 
 /** The current path, e.g. "/notes/1". */
 export function usePathname(): string {
-  return new URL(useSyncExternalStore(subscribe, currentUrl), location.origin).pathname;
+  return splitUrl(useSyncExternalStore(subscribe, currentUrl)).pathname;
 }
 
 /** The current search params (?q=milk). Change them with navigate("?q=..."). */
 export function useSearchParams(): URLSearchParams {
-  return new URLSearchParams(useSyncExternalStore(subscribe, currentUrl).split("?")[1] ?? "");
+  return new URLSearchParams(splitUrl(useSyncExternalStore(subscribe, currentUrl)).search);
 }
 
 const ParamsContext = createContext<Record<string, string>>({});
@@ -169,7 +179,7 @@ class Boundary extends Component<{ children: React.ReactNode; reset: () => void 
 
 function Router() {
   const url = useSyncExternalStore(subscribe, currentUrl);
-  const { pathname, search } = new URL(url, location.origin);
+  const { pathname, search } = splitUrl(url);
   const m = match(pathname);
   const params = m?.params ?? {};
   const searchParams = Object.fromEntries(new URLSearchParams(search));
@@ -203,8 +213,9 @@ function Router() {
 /** Clicks on same-origin <a href> navigate in the app instead of reloading. */
 function interceptLinks() {
   document.addEventListener("click", (e) => {
-    const a = (e.target as Element).closest?.("a");
+    const a = (e.target as Element | null)?.closest?.("a");
     if (!a || !a.href || a.target || a.hasAttribute("download") || a.origin !== location.origin) return;
+    if (a.pathname === location.pathname && a.search === location.search && a.hash) return;
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
     navigate(a.href);
