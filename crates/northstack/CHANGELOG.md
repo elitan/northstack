@@ -10,12 +10,15 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
-- Redesigned `/_admin` ops console: persistent sidebar navigation with live
-  counters, `⌘K` command palette & keyboard shortcuts (`G O/J/C/U/F/M/B`, `R`),
-  System/Light/Dark theme toggle, 5s live polling toggle, job queue health bar,
-  slide-over inspector drawers (syntax-highlighted JSON payloads, org member
-  roles, file previews), split-pane Mailbox with sandboxed HTML preview, new
-  **Files** tab (`/_admin/api/files`), richer cron schedules with next-run
+- Redesigned `/_admin` ops console with a tight, `0px`-radius Rust/terminal UI:
+  OLED-black dark mode & crisp light mode (`auto`/`light`/`dark`), ferric-rust
+  `::` module breadcrumbs & active indicators, pinned TUI bottom statusline
+  (live 5s polling, SQLite WAL telemetry, uptime, hotkeys), `⌘K` command
+  palette (`G O/J/C/U/F/M/B`, `R`), unified hairline telemetry strip, job queue
+  health bar, slide-over inspector drawers (`rustc`-style error diagnostics,
+  syntax-highlighted JSON payloads, org member roles, file previews),
+  split-pane Mailbox with sandboxed HTML preview, new **Files** tab with
+  extension badges (`/_admin/api/files`), richer cron schedules with next-run
   countdowns (`/_admin/api/cron/details`), and org members API
   (`/_admin/api/orgs/{id}/members`).
 
