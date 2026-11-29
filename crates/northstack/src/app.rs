@@ -274,6 +274,7 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
                 self.cron.clone(),
                 self.backups.clone(),
                 self.auth.clone(),
+                self.files.clone(),
                 admin,
             ));
         }

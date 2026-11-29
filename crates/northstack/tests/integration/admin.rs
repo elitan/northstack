@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use northstack::testing::{Client, db};
 use northstack::{
-    Admin, App, Auth, AuthSession, BackupConfig, Cron, Email, Job, Jobs, Mailer, Storage,
+    Admin, App, Auth, AuthSession, BackupConfig, Cron, Email, Files, Job, Jobs, Mailer,
+    PutFileOptions, Storage,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -523,4 +524,314 @@ async fn admin_create_users_and_orgs() {
     assert_eq!(status, 200);
     let members: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(members.as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn admin_ops_features_password_files_invites_purge_download_db_audit() {
+    let db = db(&NONE).await;
+    let pool = db.pool();
+    let dir = std::env::temp_dir().join(format!(
+        "northstack-admin-ops-{}",
+        northstack::uuid::Uuid::new_v4()
+    ));
+    let files_storage = Storage::local(dir.join("files"));
+    let backups_storage = Storage::local(dir.join("backups"));
+
+    let app = App::<()>::new()
+        .auth(Auth::new().organizations())
+        .mailer(Mailer::capture("ops@example.com"))
+        .files(Files::new(files_storage.clone()))
+        .backups(BackupConfig::new(backups_storage).no_schedule())
+        .jobs(Jobs::new().register(|_s: (), j: DemoJob| async move {
+            if j.n < 0 {
+                anyhow::bail!("boom")
+            }
+            Ok(())
+        }))
+        .admin(Admin::default().token("tok"));
+    let router = app.router((), pool.clone(), Duration::from_secs(30));
+
+    let admin = Client::new(router.clone()).with_header("authorization", "Bearer tok");
+    let cookie_admin = Client::new(router.clone());
+    assert_eq!(
+        cookie_admin
+            .post_raw("/_admin/api/login", br#"{"token":"tok"}"#.to_vec())
+            .await
+            .0,
+        200
+    );
+
+    // Overview reports canLogout=true for cookie session and false for Bearer.
+    let (st, body) = cookie_admin.get("/_admin/api/overview").await;
+    assert_eq!(st, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["canLogout"],
+        true
+    );
+    let (st, body) = admin.get("/_admin/api/overview").await;
+    assert_eq!(st, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["canLogout"],
+        false
+    );
+
+    // 1. Set/reset user password + revokeSessions.
+    let alice = Client::new(router.clone());
+    let alice_sess: AuthSession = alice
+        .call(
+            "auth.signup",
+            &json!({ "email": "alice@example.com", "password": "old-password1", "name": "Alice" }),
+        )
+        .await
+        .unwrap();
+    let (st, _) = admin
+        .post_raw(
+            &format!("/_admin/api/users/{}/password", alice_sess.user.id),
+            serde_json::to_vec(&json!({ "password": "new-password99", "revokeSessions": true }))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(st, 200);
+    // Existing session was revoked.
+    assert!(
+        alice
+            .call::<_, Option<AuthSession>>("auth.me", &())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // Old password fails, new password succeeds.
+    assert!(
+        alice
+            .call::<_, AuthSession>(
+                "auth.login",
+                &json!({ "email": "alice@example.com", "password": "old-password1" }),
+            )
+            .await
+            .is_err()
+    );
+    let _: AuthSession = alice
+        .call(
+            "auth.login",
+            &json!({ "email": "alice@example.com", "password": "new-password99" }),
+        )
+        .await
+        .unwrap();
+
+    // 2. Pending org invites: create via RPC, list & revoke via admin.
+    let org: northstack::AuthOrg = alice
+        .call("orgs.create", &json!({ "name": "Orbit" }))
+        .await
+        .unwrap();
+    let _: Value = alice
+        .call(
+            "orgs.invite",
+            &json!({ "email": "invitee@example.com", "role": "member" }),
+        )
+        .await
+        .unwrap();
+    let (st, body) = admin
+        .get(&format!("/_admin/api/orgs/{}/invites", org.id))
+        .await;
+    assert_eq!(st, 200);
+    let invites: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(invites.as_array().unwrap().len(), 1);
+    assert_eq!(invites[0]["email"], "invitee@example.com");
+    let inv_hash = invites[0]["id"].as_str().unwrap().to_string();
+    let (st, _) = admin
+        .post_raw(
+            &format!("/_admin/api/orgs/{}/invites/{inv_hash}/revoke", org.id),
+            vec![],
+        )
+        .await;
+    assert_eq!(st, 200);
+    let (st, body) = admin
+        .get(&format!("/_admin/api/orgs/{}/invites", org.id))
+        .await;
+    assert_eq!(st, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // 3. File visibility toggle & delete (DB + Storage blob).
+    let file = northstack::files::put(
+        &pool,
+        &files_storage,
+        b"hello world",
+        "hello.txt",
+        "text/plain",
+        PutFileOptions {
+            public: false,
+            uploaded_by: Some(alice_sess.user.id),
+            org_id: Some(org.id),
+        },
+    )
+    .await
+    .unwrap();
+    let (st, body) = admin
+        .post_raw(
+            &format!("/_admin/api/files/{}/visibility", file.id),
+            serde_json::to_vec(&json!({ "public": true })).unwrap(),
+        )
+        .await;
+    assert_eq!(st, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["public"],
+        true
+    );
+    let (st, _) = admin
+        .post_raw(&format!("/_admin/api/files/{}/delete", file.id), vec![])
+        .await;
+    assert_eq!(st, 200);
+    assert!(
+        files_storage
+            .get(&file.id.to_string())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let (st, body) = admin.get("/_admin/api/files").await;
+    assert_eq!(st, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // 4. Bulk hygiene: purge done & dead jobs, reject invalid status; clear mailbox.
+    northstack::enqueue(&pool, &DemoJob { n: 1 }).await.unwrap();
+    northstack::enqueue(&pool, &DemoJob { n: -1 })
+        .await
+        .unwrap();
+    northstack::mail::enqueue(&pool, Email::new("alice@example.com", "Welcome", "hi"))
+        .await
+        .unwrap();
+    // Includes the org invite email job plus our 2 demo jobs and welcome email.
+    assert_eq!(app.jobs_ref().run_pending(&pool, ()).await.unwrap(), 4);
+
+    let (st, _) = admin
+        .post_raw(
+            "/_admin/api/jobs/purge",
+            serde_json::to_vec(&json!({ "status": "running" })).unwrap(),
+        )
+        .await;
+    assert_eq!(st, 400);
+    let (st, body) = admin
+        .post_raw(
+            "/_admin/api/jobs/purge",
+            serde_json::to_vec(&json!({ "status": "done" })).unwrap(),
+        )
+        .await;
+    assert_eq!(st, 200);
+    assert!(
+        serde_json::from_slice::<Value>(&body).unwrap()["deleted"]
+            .as_u64()
+            .unwrap()
+            >= 2
+    );
+    let (st, body) = admin
+        .post_raw(
+            "/_admin/api/jobs/purge",
+            serde_json::to_vec(&json!({ "status": "dead" })).unwrap(),
+        )
+        .await;
+    assert_eq!(st, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["deleted"],
+        1
+    );
+
+    let (st, body) = admin.post_raw("/_admin/api/emails/clear", vec![]).await;
+    assert_eq!(st, 200);
+    assert!(
+        serde_json::from_slice::<Value>(&body).unwrap()["deleted"]
+            .as_u64()
+            .unwrap()
+            >= 1
+    );
+    let (st, body) = admin.get("/_admin/api/emails").await;
+    assert_eq!(st, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // 5. Download backup snapshot returns raw SQLite file.
+    let (st, body) = admin.post_raw("/_admin/api/backups/run", vec![]).await;
+    assert_eq!(st, 200);
+    let rec: Value = serde_json::from_slice(&body).unwrap();
+    let backup_id = rec["id"].as_i64().unwrap();
+    let (st, bytes) = admin
+        .get(&format!("/_admin/api/backups/{backup_id}/download"))
+        .await;
+    assert_eq!(st, 200);
+    assert!(bytes.starts_with(b"SQLite format 3\0"));
+
+    // 6. Read-only Database Table Explorer: list tables, query with search, redact sensitive cols.
+    let (st, body) = admin.get("/_admin/api/db/tables").await;
+    assert_eq!(st, 200);
+    let tables: Value = serde_json::from_slice(&body).unwrap();
+    assert!(
+        tables
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "northstack_users" && t["isInternal"] == true)
+    );
+
+    let (st, body) = admin
+        .get("/_admin/api/db/tables/northstack_users?q=alice@example.com&limit=10&offset=0")
+        .await;
+    assert_eq!(st, 200);
+    let page: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(page["total"], 1);
+    let cols = page["columns"].as_array().unwrap();
+    let pw_idx = cols
+        .iter()
+        .position(|c| c["name"] == "password_hash")
+        .unwrap();
+    assert_eq!(cols[pw_idx]["redacted"], true);
+    assert_eq!(page["rows"][0][pw_idx], "••••••••");
+
+    let (st, _) = admin.get("/_admin/api/db/tables/does_not_exist").await;
+    assert_eq!(st, 404);
+
+    // 7. Audit / Activity Log recorded our mutating admin actions.
+    let (st, body) = admin.get("/_admin/api/audit").await;
+    assert_eq!(st, 200);
+    let audit: Value = serde_json::from_slice(&body).unwrap();
+    let actions: Vec<&str> = audit
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["action"].as_str())
+        .collect();
+    for expected in [
+        "user.password",
+        "org.invite.revoke",
+        "file.visibility",
+        "file.delete",
+        "job.purge",
+        "mailbox.clear",
+        "backup.run",
+    ] {
+        assert!(
+            actions.contains(&expected),
+            "expected audit log to contain {expected}, got {actions:?}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

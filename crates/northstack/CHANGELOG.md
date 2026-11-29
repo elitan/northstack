@@ -10,6 +10,35 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Expanded `/_admin` with 8 built-in operations & inspection features:
+  - **Set / reset user password** (`POST /_admin/api/users/{id}/password`) in
+    the User sheet, with one-click password generation and optional session
+    revocation.
+  - **File visibility toggle & delete** (`POST /_admin/api/files/{id}/visibility`
+    and `POST /_admin/api/files/{id}/delete`, removing both the `northstack_files`
+    row and the underlying `Storage` blob).
+  - **Pending organization invites** (`GET /_admin/api/orgs/{id}/invites` and
+    `POST /_admin/api/orgs/{id}/invites/{hash}/revoke`) in the Organization
+    sheet.
+  - **Sidebar sign-out button** (shown automatically when signed in with the
+    admin token cookie, wired to `POST /_admin/api/logout`).
+  - **Bulk queue & mailbox hygiene**: two-click confirm `Purge done` /
+    `Clear dead` (`POST /_admin/api/jobs/purge`) and `Clear mailbox`
+    (`POST /_admin/api/emails/clear`).
+  - **Download backup snapshots** (`GET /_admin/api/backups/{id}/download`)
+    directly from the Backups table.
+  - **Read-only Database Table Explorer** (`Database` tab, `G D`,
+    `GET /_admin/api/db/tables` and `GET /_admin/api/db/tables/{name}`) with
+    app/system table grouping, live search, pagination, row inspector sheet,
+    and automatic redaction of sensitive columns (`password_hash`, `token_hash`,
+    `access_token`, `refresh_token`).
+  - **Admin Activity / Audit Log** (`Activity` tab, `G A`,
+    `GET /_admin/api/audit`, backed by `northstack_admin_audit` migration)
+    recording actor, action, target, and detail for every mutating `/_admin`
+    action.
+
+  **Upgrade:** nothing to do.
+
 - Create users and organizations directly from `/_admin` (`POST /_admin/api/users`
   and `POST /_admin/api/orgs`): `+ New user` (email, name, optional Argon2id
   password with one-click generator, optional initial org & role) and `+ New org`

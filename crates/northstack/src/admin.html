@@ -1482,11 +1482,129 @@
       font-weight: 500;
     }
 
+    /* Database Explorer */
+    .db-split {
+      display: grid;
+      grid-template-columns: 256px minmax(0, 1fr);
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-xs);
+      height: calc(100vh - 104px);
+      min-height: 520px;
+      overflow: hidden;
+    }
+
+    .db-sidebar {
+      border-right: 1px solid var(--border);
+      background: var(--sidebar);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+
+    .db-sidebar-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .db-table-btn {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      height: 30px;
+      padding: 0 9px;
+      border: 0;
+      border-radius: var(--radius-md);
+      background: transparent;
+      color: var(--muted-foreground);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      cursor: pointer;
+      text-align: left;
+      transition: background 100ms ease, color 100ms ease;
+    }
+
+    .db-table-btn:hover { background: var(--accent); color: var(--foreground); }
+    .db-table-btn.active { background: var(--accent); color: var(--foreground); font-weight: 600; }
+
+    .db-pane {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+    }
+
+    .db-pane-head {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--table-head);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .db-grid-scroll {
+      flex: 1;
+      overflow: auto;
+    }
+
+    .db-grid-scroll td {
+      max-width: 280px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 12.5px;
+    }
+
+    .db-col-type {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 400;
+      color: var(--muted-foreground);
+      opacity: 0.7;
+      margin-left: 5px;
+    }
+
+    .cell-null {
+      color: var(--muted-foreground);
+      font-style: italic;
+      opacity: 0.65;
+    }
+
+    .db-pager {
+      padding: 8px 14px;
+      border-top: 1px solid var(--border);
+      background: var(--table-head);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--muted-foreground);
+    }
+
+    .check-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12.5px;
+      color: var(--muted-foreground);
+      cursor: pointer;
+      user-select: none;
+    }
+
     @media (max-width: 1024px) {
       .telemetry-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .split-grid { grid-template-columns: 1fr; }
-      .mail-split { grid-template-columns: 1fr; height: auto; }
-      .mail-sidebar { border-right: 0; border-bottom: 1px solid var(--border); max-height: 280px; }
+      .mail-split, .db-split { grid-template-columns: 1fr; height: auto; }
+      .mail-sidebar, .db-sidebar { border-right: 0; border-bottom: 1px solid var(--border); max-height: 260px; }
     }
 
     @media (max-width: 820px) {
@@ -1537,6 +1655,10 @@
       external: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>',
       terminal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>',
       plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>',
+      table: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/></svg>',
+      activity: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/></svg>',
+      logout: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>',
+      key: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>',
     };
 
     const NAV_GROUPS = [
@@ -1554,17 +1676,19 @@
           { id: "users", label: "Users & Orgs", icon: "users" },
           { id: "files", label: "Files", icon: "files" },
           { id: "emails", label: "Mailbox", icon: "emails" },
+          { id: "database", label: "Database", icon: "table" },
         ],
       },
       {
         label: "System",
         items: [
           { id: "backups", label: "Backups", icon: "backups" },
+          { id: "audit", label: "Activity", icon: "activity" },
         ],
       },
     ];
 
-    const VALID_TABS = new Set(["overview", "jobs", "cron", "users", "files", "emails", "backups"]);
+    const VALID_TABS = new Set(["overview", "jobs", "cron", "users", "files", "emails", "database", "backups", "audit"]);
     const initialTab = (() => {
       const h = location.hash.replace(/^#/, "");
       return VALID_TABS.has(h) ? h : "overview";
@@ -1582,6 +1706,10 @@
       mailSearch: "",
       selectedEmailId: null,
       mailMode: "html",
+      dbSelectedTable: null,
+      dbSearch: "",
+      dbOffset: 0,
+      auditSearch: "",
       live: true,
       theme: localStorage.getItem("ns_admin_theme") || "system",
       mobileNavOpen: false,
@@ -1853,7 +1981,17 @@
       if (id === "files") return ov.filesCount ? el("span", { class: "nav-badge" }, ov.filesCount) : null;
       if (id === "emails") return ov.emailsCount ? el("span", { class: "nav-badge" }, ov.emailsCount) : null;
       if (id === "backups") return ov.backupsCount ? el("span", { class: "nav-badge" }, ov.backupsCount) : null;
+      if (id === "audit") return ov.auditCount ? el("span", { class: "nav-badge" }, ov.auditCount) : null;
       return null;
+    }
+
+    async function doLogout() {
+      try {
+        await api("/logout", { method: "POST" });
+        renderLogin();
+      } catch (ex) {
+        toast(ex.message, "danger");
+      }
     }
 
     function renderShellChrome() {
@@ -1908,6 +2046,12 @@
               onclick: () => setTheme(val),
             }, lbl)),
           ),
+          ov?.canLogout ? el("button", {
+            class: "btn btn-ghost btn-sm",
+            type: "button",
+            style: "width:100%;justify-content:flex-start;padding:0 10px",
+            onclick: doLogout,
+          }, icon("logout"), "Sign out") : null,
         ),
       );
       renderTopbar();
@@ -1925,7 +2069,9 @@
         users: ["Users & Orgs", "Accounts, sessions, and workspaces"],
         files: ["Files", "Uploaded blobs and access control"],
         emails: ["Mailbox", "Captured transactional emails"],
+        database: ["Database", "Read-only SQLite table explorer"],
         backups: ["Backups", "Online SQLite snapshots"],
+        audit: ["Activity", "Admin audit log"],
       }[state.tab] || ["Admin", ""];
 
       tb.replaceChildren(
@@ -2048,11 +2194,14 @@
     }
 
     async function openOrgDrawer(org) {
-      openDrawer("org", { org, members: null, confirmDelete: false });
+      openDrawer("org", { org, members: null, invites: null, confirmDelete: false });
       try {
-        const members = await api(`/orgs/${encodeURIComponent(org.id)}/members`);
+        const [members, invites] = await Promise.all([
+          api(`/orgs/${encodeURIComponent(org.id)}/members`),
+          api(`/orgs/${encodeURIComponent(org.id)}/invites`).catch(() => []),
+        ]);
         if (state.drawer?.type === "org" && state.drawer.data.org.id === org.id) {
-          openDrawer("org", { org, members, confirmDelete: false });
+          openDrawer("org", { org, members, invites, confirmDelete: false });
         }
       } catch (ex) {
         toast(ex.message, "danger");
@@ -2103,12 +2252,15 @@
         { group: "Navigation", label: "Go to Users & Orgs", hint: "G U", icon: "users", run: () => switchTab("users") },
         { group: "Navigation", label: "Go to Files", hint: "G F", icon: "files", run: () => switchTab("files") },
         { group: "Navigation", label: "Go to Mailbox", hint: "G M", icon: "emails", run: () => switchTab("emails") },
+        { group: "Navigation", label: "Go to Database", hint: "G D", icon: "table", run: () => switchTab("database") },
         { group: "Navigation", label: "Go to Backups", hint: "G B", icon: "backups", run: () => switchTab("backups") },
+        { group: "Navigation", label: "Go to Activity Log", hint: "G A", icon: "activity", run: () => switchTab("audit") },
         { group: "Actions", label: "Create new user", hint: "Action", icon: "plus", run: () => openCreateUserDrawer() },
         { group: "Actions", label: "Create new organization", hint: "Action", icon: "plus", run: () => openCreateOrgDrawer() },
         { group: "Actions", label: "Retry all dead jobs", hint: "Action", icon: "rotate", run: () => doRetryAllDead() },
         { group: "Actions", label: "Run database backup", hint: "Action", icon: "backups", run: () => doRunBackup() },
         { group: "Actions", label: state.live ? "Pause live updates" : "Resume live updates", hint: "Toggle", icon: "refresh", run: () => { state.live = !state.live; renderShellChrome(); } },
+        ...(state.overview?.canLogout ? [{ group: "Actions", label: "Sign out", hint: "Auth", icon: "logout", run: () => doLogout() }] : []),
         { group: "Appearance", label: "Switch to Light theme", hint: "Theme", icon: "overview", run: () => setTheme("light") },
         { group: "Appearance", label: "Switch to Dark theme", hint: "Theme", icon: "overview", run: () => setTheme("dark") },
         { group: "Appearance", label: "Switch to System theme", hint: "Theme", icon: "overview", run: () => setTheme("system") },
@@ -2274,6 +2426,50 @@
                       el("span", { class: "row-chevron" }, icon("chevron")),
                     )),
               ),
+              el("form", {
+                class: "drawer-section",
+                onsubmit: async (e) => {
+                  e.preventDefault();
+                  const pwInput = e.currentTarget.querySelector("input[data-pw]");
+                  const revokeChk = e.currentTarget.querySelector("input[data-revoke]");
+                  try {
+                    const r = await api(`/users/${encodeURIComponent(u.id)}/password`, {
+                      method: "POST",
+                      body: { password: pwInput.value, revokeSessions: revokeChk.checked },
+                    });
+                    pwInput.value = "";
+                    toast(r.revoked > 0 ? `Password updated (revoked ${r.revoked} session${r.revoked === 1 ? "" : "s"})` : "Password updated");
+                    await Promise.all([openUserDrawer(u.id), loadCurrent()]);
+                  } catch (ex) {
+                    toast(ex.message, "danger");
+                  }
+                },
+              },
+                el("div", { class: "drawer-section-head" },
+                  el("span", {}, "Set Password"),
+                  el("button", {
+                    class: "btn btn-ghost btn-sm",
+                    type: "button",
+                    style: "height:22px;padding:0 7px;font-size:11.5px",
+                    onclick: (e) => {
+                      const inp = e.currentTarget.closest("form").querySelector("input[data-pw]");
+                      const pw = generatePassword();
+                      inp.value = pw;
+                      copyText(pw, "Generated & copied password");
+                    },
+                  }, "Generate"),
+                ),
+                el("div", { class: "drawer-section-body" },
+                  el("div", { class: "action-row" },
+                    el("input", { class: "input-sm mono", "data-pw": "1", style: "flex:1;min-width:160px", placeholder: "New password (min 8 chars)", autocomplete: "new-password" }),
+                    el("button", { class: "btn btn-secondary btn-sm", type: "submit" }, icon("key"), "Update"),
+                  ),
+                  el("label", { class: "check-label" },
+                    el("input", { type: "checkbox", "data-revoke": "1", checked: true }),
+                    "Revoke active sessions",
+                  ),
+                ),
+              ),
               el("div", { class: "drawer-section" },
                 el("div", { class: "drawer-section-head" }, el("span", {}, "Actions")),
                 el("div", { class: "drawer-section-body" },
@@ -2384,7 +2580,7 @@
                 ];
           }
         } else if (type === "org") {
-          const { org, members, confirmDelete } = data;
+          const { org, members, invites, confirmDelete } = data;
           headTitle = org.name;
           headSub = `/${org.slug}`;
 
@@ -2513,6 +2709,36 @@
                 ),
               ),
             ),
+            el("div", { class: "drawer-section" },
+              el("div", { class: "drawer-section-head" },
+                el("span", {}, `Pending Invites (${invites ? invites.length : "…"})`),
+              ),
+              !invites
+                ? el("div", { class: "drawer-section-body" }, el("span", { class: "muted" }, "Loading invites…"))
+                : invites.length === 0
+                  ? el("div", { class: "drawer-section-body" }, el("span", { class: "muted", style: "font-size:12.5px" }, "No pending invitations."))
+                  : invites.map((inv) => el("div", { class: "list-row", style: "cursor:default" },
+                      el("div", { style: "min-width:0;flex:1" },
+                        el("div", { style: "font-weight:500", class: "truncate" }, inv.email),
+                        el("div", { class: "muted", style: "font-size:11.5px" }, `Expires ${fmtRel(inv.expiresAt)}`),
+                      ),
+                      tag(inv.role),
+                      el("button", {
+                        class: "btn btn-ghost btn-icon btn-sm",
+                        type: "button",
+                        title: "Revoke invite",
+                        onclick: async () => {
+                          try {
+                            await api(`/orgs/${encodeURIComponent(org.id)}/invites/${encodeURIComponent(inv.id)}/revoke`, { method: "POST" });
+                            toast(`Revoked invite for ${inv.email}`, "warn");
+                            await openOrgDrawer(org);
+                          } catch (ex) {
+                            toast(ex.message, "danger");
+                          }
+                        },
+                      }, icon("x")),
+                    )),
+            ),
           ];
 
           footNodes = confirmDelete
@@ -2549,7 +2775,8 @@
                 }, icon("trash"), "Delete org"),
               ];
         } else if (type === "file") {
-          const f = data;
+          const f = data.file || data;
+          const confirmDelete = Boolean(data.confirmDelete);
           const url = `/files/${encodeURIComponent(f.id)}`;
           headTitle = f.filename || f.id;
           headSub = f.contentType;
@@ -2559,6 +2786,23 @@
             ) : null,
             el("div", { style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap" },
               tag(f.public ? "public" : "private", f.public ? "Public" : "Private"),
+              el("button", {
+                class: "btn btn-secondary btn-sm",
+                type: "button",
+                onclick: async () => {
+                  try {
+                    const updated = await api(`/files/${encodeURIComponent(f.id)}/visibility`, {
+                      method: "POST",
+                      body: { public: !f.public },
+                    });
+                    toast(updated.public ? "File is now public" : "File is now private");
+                    openDrawer("file", { file: updated, confirmDelete: false });
+                    loadCurrent();
+                  } catch (ex) {
+                    toast(ex.message, "danger");
+                  }
+                },
+              }, f.public ? "Make private" : "Make public"),
               copyChip(f.id, shortId(f.id)),
               copyChip(url, url),
             ),
@@ -2571,9 +2815,82 @@
               kv("File ID", shortId(f.id), f.id),
             ),
           ];
+          footNodes = confirmDelete
+            ? [
+                el("span", { class: "danger-text", style: "font-size:12.5px;font-weight:500" }, "Delete file and blob?"),
+                el("button", {
+                  class: "btn btn-danger btn-sm",
+                  type: "button",
+                  style: "margin-left:auto",
+                  onclick: async () => {
+                    try {
+                      await api(`/files/${encodeURIComponent(f.id)}/delete`, { method: "POST" });
+                      toast(`Deleted ${f.filename || shortId(f.id)}`, "warn");
+                      closeOverlays();
+                      loadCurrent();
+                    } catch (ex) {
+                      toast(ex.message, "danger");
+                    }
+                  },
+                }, "Confirm delete"),
+                el("button", {
+                  class: "btn btn-secondary btn-sm",
+                  type: "button",
+                  onclick: () => openDrawer("file", { file: f, confirmDelete: false }),
+                }, "Cancel"),
+              ]
+            : [
+                el("a", { class: "btn btn-primary", href: `${url}?download=1`, target: "_blank", rel: "noopener" }, icon("download"), "Download"),
+                el("button", { class: "btn btn-secondary", type: "button", onclick: () => copyText(f.id, "Copied file ID") }, icon("copy"), "Copy ID"),
+                el("button", {
+                  class: "btn btn-danger",
+                  type: "button",
+                  style: "margin-left:auto",
+                  onclick: () => openDrawer("file", { file: f, confirmDelete: true }),
+                }, icon("trash"), "Delete"),
+              ];
+        } else if (type === "db-row") {
+          const { table, columns, row } = data;
+          headTitle = table;
+          headSub = `Row inspector · ${columns.length} columns`;
+          bodyNodes = columns.map((col, idx) => {
+            const val = row[idx];
+            const isNull = val === null || val === undefined;
+            const rawStr = isNull ? "" : String(val);
+            const looksJson = !isNull && ((rawStr.startsWith("{") && rawStr.endsWith("}")) || (rawStr.startsWith("[") && rawStr.endsWith("]")));
+            return el("div", { class: "drawer-section" },
+              el("div", { class: "drawer-section-head" },
+                el("div", { style: "display:flex;align-items:center;gap:6px" },
+                  el("span", { class: "mono" }, col.name),
+                  col.pk ? tag("running", "PK") : null,
+                  col.colType ? el("span", { class: "muted mono", style: "font-size:10.5px;font-weight:400" }, col.colType) : null,
+                ),
+                !isNull && !col.redacted ? el("button", {
+                  class: "btn btn-ghost btn-sm",
+                  type: "button",
+                  style: "height:22px;padding:0 6px;font-size:11px",
+                  onclick: () => copyText(rawStr, `Copied ${col.name}`),
+                }, icon("copy"), "Copy") : null,
+              ),
+              el("div", { class: "drawer-section-body" },
+                isNull
+                  ? el("span", { class: "cell-null mono" }, "NULL")
+                  : looksJson
+                    ? renderJsonPre(rawStr)
+                    : el("pre", { class: "code-block" }, rawStr),
+              ),
+            );
+          });
           footNodes = [
-            el("a", { class: "btn btn-primary", href: `${url}?download=1`, target: "_blank", rel: "noopener" }, icon("download"), "Download"),
-            el("button", { class: "btn btn-secondary", type: "button", onclick: () => copyText(f.id, "Copied file ID") }, icon("copy"), "Copy ID"),
+            el("button", {
+              class: "btn btn-secondary",
+              type: "button",
+              onclick: () => {
+                const obj = {};
+                columns.forEach((c, i) => { obj[c.name] = row[i]; });
+                copyText(JSON.stringify(obj, null, 2), "Copied row as JSON");
+              },
+            }, icon("copy"), "Copy row JSON"),
           ];
         } else if (type === "create-user") {
           const { orgs = [] } = data;
@@ -2879,6 +3196,36 @@
       }
     }
 
+    function confirmActionBtn({ label, confirmLabel, iconName, cls = "btn btn-secondary", confirmCls = "btn btn-danger", onConfirm }) {
+      let armed = false;
+      let timer = null;
+      const btn = el("button", { class: cls, type: "button" }, iconName ? icon(iconName) : null, label);
+      function disarm() {
+        armed = false;
+        clearTimeout(timer);
+        btn.className = cls;
+        btn.replaceChildren(...[iconName ? icon(iconName) : null, label].filter(Boolean));
+      }
+      btn.addEventListener("click", async () => {
+        if (!armed) {
+          armed = true;
+          btn.className = confirmCls;
+          btn.replaceChildren(...[iconName ? icon(iconName) : null, confirmLabel].filter(Boolean));
+          timer = setTimeout(disarm, 4000);
+          return;
+        }
+        clearTimeout(timer);
+        btn.disabled = true;
+        try {
+          await onConfirm();
+        } finally {
+          btn.disabled = false;
+          disarm();
+        }
+      });
+      return btn;
+    }
+
     async function loadCurrent(opts = {}) {
       if (state.unauthed) return;
       if (opts.manual) { state.refreshing = true; renderTopbar(); }
@@ -2894,7 +3241,9 @@
         else if (state.tab === "users") await renderUsers(content);
         else if (state.tab === "files") await renderFiles(content);
         else if (state.tab === "emails") await renderEmails(content);
+        else if (state.tab === "database") await renderDatabase(content);
         else if (state.tab === "backups") await renderBackups(content);
+        else if (state.tab === "audit") await renderAudit(content);
       } catch (ex) {
         if (ex.status === 401) renderLogin();
         else if (content) {
@@ -3061,6 +3410,30 @@
       const total = counts.queued + counts.running + counts.done + counts.dead;
 
       renderTopbar([
+        counts.done > 0 && confirmActionBtn({
+          label: `Purge done (${counts.done})`,
+          confirmLabel: "Confirm purge done",
+          iconName: "trash",
+          onConfirm: async () => {
+            try {
+              const r = await api("/jobs/purge", { method: "POST", body: { status: "done" } });
+              toast(`Purged ${r.deleted} done job${r.deleted === 1 ? "" : "s"}`, "warn");
+              await loadCurrent();
+            } catch (ex) { toast(ex.message, "danger"); }
+          },
+        }),
+        counts.dead > 0 && confirmActionBtn({
+          label: `Clear dead (${counts.dead})`,
+          confirmLabel: "Confirm clear dead",
+          iconName: "trash",
+          onConfirm: async () => {
+            try {
+              const r = await api("/jobs/purge", { method: "POST", body: { status: "dead" } });
+              toast(`Cleared ${r.deleted} dead job${r.deleted === 1 ? "" : "s"}`, "warn");
+              await loadCurrent();
+            } catch (ex) { toast(ex.message, "danger"); }
+          },
+        }),
         counts.dead > 0 && el("button", { class: "btn btn-primary", type: "button", onclick: doRetryAllDead }, icon("rotate"), `Retry dead (${counts.dead})`),
       ]);
 
@@ -3470,7 +3843,21 @@
     async function renderEmails(container) {
       const rawEmails = await api("/emails");
       const emails = [...rawEmails].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-      renderTopbar();
+      renderTopbar(emails.length ? [
+        confirmActionBtn({
+          label: "Clear mailbox",
+          confirmLabel: `Clear all (${emails.length})`,
+          iconName: "trash",
+          onConfirm: async () => {
+            try {
+              const r = await api("/emails/clear", { method: "POST" });
+              state.selectedEmailId = null;
+              toast(`Cleared ${r.deleted} email${r.deleted === 1 ? "" : "s"}`, "warn");
+              await loadCurrent();
+            } catch (ex) { toast(ex.message, "danger"); }
+          },
+        }),
+      ] : []);
 
       if (!emails.length) {
         container.replaceChildren(el("div", { class: "panel" },
@@ -3627,8 +4014,8 @@
                 el("th", {}, "Storage Key"),
                 el("th", { style: "width:104px" }, "Size"),
                 el("th", { style: "width:96px" }, "Status"),
-                el("th", { style: "width:230px" }, "Created"),
-                el("th", { style: "width:136px;text-align:right" }, "Restore"),
+                el("th", { style: "width:260px" }, "Created"),
+                el("th", { style: "width:214px;text-align:right" }, "Actions"),
               )),
               el("tbody", {}, data.history.map((b) => el("tr", {},
                 el("td", {},
@@ -3640,12 +4027,19 @@
                 ),
                 el("td", { class: "num muted" }, fmtBytes(b.sizeBytes)),
                 el("td", {}, tag(b.status)),
-                el("td", { title: fmtExact(b.createdAt) },
+                el("td", { title: fmtExact(b.createdAt), style: "white-space:nowrap" },
                   el("span", { class: "num", style: "font-weight:500" }, fmtRel(b.createdAt)),
                   el("span", { class: "muted", style: "margin-left:8px;font-size:12px" }, fmtExact(b.createdAt)),
                 ),
                 el("td", { style: "text-align:right;white-space:nowrap" },
-                  el("div", { class: "row-actions" },
+                  el("div", { class: "row-actions", style: "opacity:1" },
+                    b.status === "ok" && data.enabled && el("a", {
+                      class: "btn btn-secondary btn-sm",
+                      href: `/_admin/api/backups/${encodeURIComponent(b.id)}/download`,
+                      target: "_blank",
+                      rel: "noopener",
+                      title: `Download ${b.key}`,
+                    }, icon("download"), "Download"),
                     el("button", {
                       class: "btn btn-secondary btn-sm",
                       type: "button",
@@ -3660,6 +4054,249 @@
         : el("div", { class: "panel" }, emptyState("No backups yet", "Click Run backup to create an online SQLite snapshot."));
 
       container.replaceChildren(summary, table);
+    }
+
+    async function renderDatabase(container) {
+      const tables = await api("/db/tables");
+      renderTopbar();
+
+      if (!tables.length) {
+        container.replaceChildren(el("div", { class: "panel" },
+          emptyState("No tables found", "SQLite tables will appear here once migrations run."),
+        ));
+        return;
+      }
+
+      if (!state.dbSelectedTable || !tables.some((t) => t.name === state.dbSelectedTable)) {
+        const preferred = tables.find((t) => !t.isInternal) || tables[0];
+        state.dbSelectedTable = preferred.name;
+        state.dbSearch = "";
+        state.dbOffset = 0;
+      }
+
+      const PAGE_SIZE = 50;
+      const appTables = tables.filter((t) => !t.isInternal);
+      const sysTables = tables.filter((t) => t.isInternal);
+
+      const sidebarList = el("div", { class: "db-sidebar-list" });
+      const paneTitle = el("div", { class: "mono", style: "font-size:13.5px;font-weight:600;color:var(--foreground)" }, state.dbSelectedTable);
+      const paneCount = el("span", { class: "panel-count" }, "…");
+      const gridWrap = el("div", { class: "db-grid-scroll" });
+      const pagerWrap = el("div", { class: "db-pager" });
+
+      let searchTimer = null;
+      let loadSeq = 0;
+
+      const sBox = searchBox(state.dbSearch, "Search rows…", (v) => {
+        state.dbSearch = v;
+        state.dbOffset = 0;
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => loadTableRows(), 220);
+      });
+
+      function renderTableSidebar() {
+        const makeGroup = (label, list) => {
+          if (!list.length) return null;
+          return el("div", {},
+            el("div", { class: "nav-group-label" }, label),
+            list.map((t) => el("button", {
+              class: `db-table-btn${t.name === state.dbSelectedTable ? " active" : ""}`,
+              type: "button",
+              onclick: () => {
+                if (state.dbSelectedTable === t.name) return;
+                state.dbSelectedTable = t.name;
+                state.dbSearch = "";
+                state.dbOffset = 0;
+                const inp = sBox.querySelector("input");
+                const clr = sBox.querySelector(".search-clear");
+                if (inp) inp.value = "";
+                if (clr) clr.style.display = "none";
+                renderTableSidebar();
+                loadTableRows();
+              },
+            },
+              el("span", { class: "truncate", style: "flex:1" }, t.name),
+              el("span", { class: "nav-badge" }, t.rowCount),
+            )),
+          );
+        };
+        sidebarList.replaceChildren(...[makeGroup("App Tables", appTables), makeGroup("System Tables", sysTables)].filter(Boolean));
+      }
+
+      async function loadTableRows() {
+        const seq = ++loadSeq;
+        const tName = state.dbSelectedTable;
+        paneTitle.textContent = tName;
+        const qs = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(state.dbOffset) });
+        if (state.dbSearch.trim()) qs.set("q", state.dbSearch.trim());
+        try {
+          const page = await api(`/db/tables/${encodeURIComponent(tName)}?${qs.toString()}`);
+          if (seq !== loadSeq) return;
+          paneCount.textContent = `${page.total} row${page.total === 1 ? "" : "s"}`;
+
+          if (!page.rows.length) {
+            gridWrap.replaceChildren(emptyState(
+              state.dbSearch.trim() ? "No matching rows" : "Table is empty",
+              state.dbSearch.trim() ? "Try adjusting your search query." : `No rows stored in ${page.name}.`,
+            ));
+          } else {
+            gridWrap.replaceChildren(
+              el("table", {},
+                el("thead", {}, el("tr", {},
+                  page.columns.map((c) => el("th", {},
+                    el("span", { class: "mono" }, c.name),
+                    c.pk ? el("span", { class: "db-col-type", style: "color:var(--info-text);opacity:1;font-weight:600" }, "PK") : null,
+                    c.colType ? el("span", { class: "db-col-type" }, c.colType) : null,
+                  )),
+                )),
+                el("tbody", {}, page.rows.map((row) => el("tr", {
+                  class: "clickable",
+                  onclick: () => openDrawer("db-row", { table: page.name, columns: page.columns, row }),
+                },
+                  page.columns.map((c, idx) => {
+                    const v = row[idx];
+                    if (v === null || v === undefined) return el("td", { class: "cell-null mono" }, "NULL");
+                    if (c.redacted) return el("td", { class: "mono muted" }, "••••••••");
+                    const s = typeof v === "object" ? JSON.stringify(v) : String(v);
+                    const isMono = typeof v === "number" || /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(s) || /^\d{4}-\d{2}-\d{2}T/.test(s);
+                    return el("td", { class: isMono ? "mono num" : "", title: s.length > 40 ? s : undefined }, s);
+                  }),
+                ))),
+              ),
+            );
+          }
+
+          const start = page.total === 0 ? 0 : page.offset + 1;
+          const end = Math.min(page.offset + page.rows.length, page.total);
+          pagerWrap.replaceChildren(
+            el("span", { class: "num" }, page.total ? `Showing ${start}–${end} of ${page.total} · Click any row to inspect` : "0 rows"),
+            el("div", { style: "display:flex;align-items:center;gap:6px" },
+              el("button", {
+                class: "btn btn-secondary btn-sm",
+                type: "button",
+                disabled: page.offset <= 0,
+                onclick: () => { state.dbOffset = Math.max(0, state.dbOffset - PAGE_SIZE); loadTableRows(); },
+              }, "Prev"),
+              el("button", {
+                class: "btn btn-secondary btn-sm",
+                type: "button",
+                disabled: page.offset + page.limit >= page.total,
+                onclick: () => { state.dbOffset += PAGE_SIZE; loadTableRows(); },
+              }, "Next"),
+            ),
+          );
+        } catch (ex) {
+          if (seq !== loadSeq) return;
+          gridWrap.replaceChildren(el("div", { style: "padding:16px" },
+            el("div", { class: "alert-box" },
+              el("div", { class: "alert-box-head" }, el("span", {}, "Query failed")),
+              el("div", { class: "alert-box-body" }, ex.message),
+            ),
+          ));
+        }
+      }
+
+      renderTableSidebar();
+      const split = el("div", { class: "db-split" },
+        el("div", { class: "db-sidebar" },
+          el("div", { class: "db-pane-head", style: "justify-content:space-between" },
+            el("span", { style: "font-size:12px;font-weight:600;color:var(--foreground)" }, "Tables"),
+            el("span", { class: "panel-count" }, tables.length),
+          ),
+          sidebarList,
+        ),
+        el("div", { class: "db-pane" },
+          el("div", { class: "db-pane-head" },
+            paneTitle,
+            paneCount,
+            el("span", { class: "tag private", style: "margin-right:auto;text-transform:none" }, "Read-only"),
+            sBox,
+          ),
+          gridWrap,
+          pagerWrap,
+        ),
+      );
+
+      container.replaceChildren(split);
+      await loadTableRows();
+    }
+
+    function auditTag(action) {
+      const a = String(action || "").toLowerCase();
+      let cls = "done";
+      if (a.includes("delete") || a.includes("block") || a.includes("purge") || a.includes("clear") || a.includes("revoke") || a.includes("remove")) {
+        cls = "dead";
+      } else if (a.includes("create") || a.includes("unblock") || a.includes("add")) {
+        cls = "ok";
+      } else if (a.includes("impersonate") || a.includes("run") || a.includes("fire") || a.includes("retry")) {
+        cls = "running";
+      }
+      return el("span", { class: `tag ${cls} mono`, style: "text-transform:none;font-size:11px" }, action);
+    }
+
+    async function renderAudit(container) {
+      const entries = await api("/audit");
+      renderTopbar();
+
+      const countBadge = el("span", { class: "muted num", style: "font-size:12.5px" }, `${entries.length} event${entries.length === 1 ? "" : "s"}`);
+      const host = el("div");
+
+      function drawTable() {
+        const q = state.auditSearch.trim().toLowerCase();
+        const list = q
+          ? entries.filter((e) =>
+              e.actor.toLowerCase().includes(q) ||
+              e.action.toLowerCase().includes(q) ||
+              e.targetType.toLowerCase().includes(q) ||
+              e.targetId.toLowerCase().includes(q) ||
+              e.detail.toLowerCase().includes(q))
+          : entries;
+
+        countBadge.textContent = `${list.length} event${list.length === 1 ? "" : "s"}`;
+
+        if (!list.length) {
+          host.replaceChildren(el("div", { class: "panel" },
+            emptyState(
+              q ? "No matching activity" : "No admin activity yet",
+              q ? "Try adjusting your filter." : "Every mutating action taken in /_admin is recorded here automatically.",
+            ),
+          ));
+          return;
+        }
+
+        host.replaceChildren(el("div", { class: "table-wrap" },
+          el("table", {},
+            el("thead", {}, el("tr", {},
+              el("th", { style: "width:130px" }, "Time"),
+              el("th", { style: "width:190px" }, "Actor"),
+              el("th", { style: "width:168px" }, "Action"),
+              el("th", { style: "width:210px" }, "Target"),
+              el("th", {}, "Detail"),
+            )),
+            el("tbody", {}, list.map((e) => el("tr", {},
+              el("td", { class: "muted num", style: "white-space:nowrap;font-size:12.5px", title: fmtExact(e.createdAt) }, fmtRel(e.createdAt)),
+              el("td", {}, el("span", { class: "mono", style: "font-size:12.5px;color:var(--foreground)" }, e.actor)),
+              el("td", {}, auditTag(e.action)),
+              el("td", {},
+                el("div", { style: "display:flex;align-items:center;gap:6px" },
+                  e.targetType ? el("span", { class: "muted", style: "font-size:12px" }, e.targetType) : null,
+                  e.targetId ? copyChip(e.targetId, shortId(e.targetId)) : null,
+                ),
+              ),
+              el("td", { class: "muted", style: "font-size:12.5px" }, e.detail || "—"),
+            ))),
+          ),
+        ));
+      }
+
+      drawTable();
+      container.replaceChildren(
+        el("div", { class: "toolbar" },
+          countBadge,
+          searchBox(state.auditSearch, "Filter by actor, action, target, or detail…", (v) => { state.auditSearch = v; drawTable(); }),
+        ),
+        host,
+      );
     }
 
     let gChord = false;
@@ -3686,7 +4323,7 @@
       if (gChord) {
         gChord = false;
         clearTimeout(gTimer);
-        const map = { o: "overview", j: "jobs", c: "cron", u: "users", f: "files", m: "emails", b: "backups" };
+        const map = { o: "overview", j: "jobs", c: "cron", u: "users", f: "files", m: "emails", d: "database", b: "backups", a: "audit" };
         if (map[k]) { e.preventDefault(); switchTab(map[k]); }
         return;
       }
