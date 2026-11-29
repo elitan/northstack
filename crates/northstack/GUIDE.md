@@ -798,6 +798,18 @@ to change only the search. Hooks: `usePathname()`, `useSearchParams()`,
 shared (example: `web/app/page.tsx`). Use component state only for form inputs
 and UI toggles.
 
+**Styling & UI (Tailwind CSS + shadcn/ui).** The frontend comes configured with
+Tailwind CSS v4 (`@tailwindcss/vite`) and the standard **shadcn/ui** Zinc theme
+(`web/components.json`, `web/app/styles.css`, `web/lib/utils.ts`). Core UI
+primitives live in `web/components/ui/` (imported via `@/components/ui/*`, e.g.
+`Button`, `Input`, `Textarea`, `Card`, `Badge`, `Label`, `Select`) and stay
+intact when you run `just remove-example`. Add more shadcn/ui components anytime
+from `web/`:
+
+```sh
+cd web && bunx shadcn@latest add dialog table dropdown-menu
+```
+
 **Don't** call `fetch` directly, use another router, or copy server data into
 `useState` (except to seed a form).
 

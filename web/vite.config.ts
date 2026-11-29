@@ -1,5 +1,6 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
 
 // In development, Vite serves the UI with hot reload and proxies API calls to
 // the Rust server on :3000. In production the Rust binary serves web/dist.
@@ -10,8 +11,15 @@ const api = `http://localhost:${process.env.PORT ?? 3000}`;
 
 export default defineConfig({
   // `import { api, navigate } from "northstack"`: the generated client and router.
-  resolve: { alias: { northstack: "/northstack/index.ts" } },
+  // `import { Button } from "@/components/ui/button"`: shadcn/ui primitives.
+  resolve: {
+    alias: [
+      { find: "northstack", replacement: "/northstack/index.ts" },
+      { find: /^@\/(.*)/, replacement: "/$1" },
+    ],
+  },
   plugins: [
+    tailwindcss(),
     react(),
   ],
   server: {

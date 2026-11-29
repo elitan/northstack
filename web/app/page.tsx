@@ -2,6 +2,13 @@
 // survive reloads and can be shared.
 import { useEffect, useState } from "react";
 import { api, navigate, type NotePriority, type PageProps } from "northstack";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
 import { PrioritySelect } from "./components/priority";
 
 export default function NotesPage({ searchParams }: PageProps) {
@@ -15,30 +22,57 @@ export default function NotesPage({ searchParams }: PageProps) {
   const stats = api.notes.stats.useQuery(null, { refetchInterval: counting ? 250 : false });
 
   return (
-    <>
+    <div className="space-y-6">
       <title>Notes · northstack</title>
-      <h1>Notes</h1>
-      <p className="muted">
-        {stats.total} notes · {stats.done} done · {stats.words} words
-      </p>
+      <div className="space-y-1">
+        <h1 className="text-2xl font-semibold tracking-tight">Notes</h1>
+        <p className="text-sm text-muted-foreground">
+          {stats.total} notes · {stats.done} done · {stats.words} words
+        </p>
+      </div>
 
       <CreateNote />
       <Filters q={searchParams.q ?? ""} status={status ?? "all"} />
 
-      <ul className="notes">
-        {notes.map((note) => (
-          <li key={note.id} className={note.done ? "done" : undefined}>
-            <ToggleDone id={note.id} done={note.done} />
-            <a href={`/notes/${note.id}`} className="title">
-              {note.title}
-            </a>
-            {note.priority !== "normal" && <span className={`badge ${note.priority}`}>{note.priority}</span>}
-            <span className="muted count">{note.wordCount === null ? "counting…" : `${note.wordCount} words`}</span>
-          </li>
-        ))}
-      </ul>
-      {notes.length === 0 && <p className="muted">No notes match.</p>}
-    </>
+      {notes.length > 0 ? (
+        <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card shadow-xs">
+          {notes.map((note) => (
+            <li
+              key={note.id}
+              className={cn(
+                "flex items-center gap-3 px-4 py-3 transition-colors hover:bg-muted/50",
+                note.done && "done",
+              )}
+            >
+              <ToggleDone id={note.id} done={note.done} />
+              <a
+                href={`/notes/${note.id}`}
+                className={cn(
+                  "min-w-0 flex-1 truncate text-sm font-medium text-foreground hover:underline",
+                  note.done && "text-muted-foreground line-through",
+                )}
+              >
+                {note.title}
+              </a>
+              {note.priority !== "normal" && (
+                <Badge variant={note.priority === "high" ? "destructive" : "secondary"}>
+                  {note.priority}
+                </Badge>
+              )}
+              <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                {note.wordCount === null ? "counting…" : `${note.wordCount} words`}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <Card>
+          <CardContent className="py-8 text-center text-sm text-muted-foreground">
+            No notes match.
+          </CardContent>
+        </Card>
+      )}
+    </div>
   );
 }
 
@@ -66,9 +100,15 @@ function Filters({ q, status }: { q: string; status: string }) {
   }, [text, q]);
 
   return (
-    <div className="toolbar">
-      <input placeholder="Search…" value={text} onChange={(e) => setText(e.target.value)} aria-label="Search notes" />
-      <select
+    <div className="flex items-center gap-2">
+      <Input
+        placeholder="Search…"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        aria-label="Search notes"
+        className="flex-1"
+      />
+      <Select
         value={status}
         onChange={(e) => navigate(withParam("status", e.target.value === "all" ? undefined : e.target.value))}
         aria-label="Filter"
@@ -76,7 +116,7 @@ function Filters({ q, status }: { q: string; status: string }) {
         <option value="all">All</option>
         <option value="open">Open</option>
         <option value="done">Done</option>
-      </select>
+      </Select>
     </div>
   );
 }
@@ -94,23 +134,37 @@ function CreateNote() {
   });
 
   return (
-    <form
-      className="create"
-      onSubmit={(e) => {
-        e.preventDefault();
-        create.mutate({ title, body, priority });
-      }}
-    >
-      <input placeholder="Title" value={title} onChange={(e) => setTitle(e.target.value)} aria-label="Title" />
-      <textarea placeholder="Write something…" value={body} onChange={(e) => setBody(e.target.value)} aria-label="Body" />
-      <div className="row">
-        <PrioritySelect value={priority} onChange={setPriority} />
-        <button type="submit" disabled={create.isPending}>
-          {create.isPending ? "Saving…" : "Add note"}
-        </button>
-        {create.error && <span className="error">{create.error.message}</span>}
-      </div>
-    </form>
+    <Card>
+      <CardContent className="pt-5">
+        <form
+          className="space-y-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            create.mutate({ title, body, priority });
+          }}
+        >
+          <Input
+            placeholder="Title"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            aria-label="Title"
+          />
+          <Textarea
+            placeholder="Write something…"
+            value={body}
+            onChange={(e) => setBody(e.target.value)}
+            aria-label="Body"
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <PrioritySelect value={priority} onChange={setPriority} />
+            <Button type="submit" disabled={create.isPending}>
+              {create.isPending ? "Saving…" : "Add note"}
+            </Button>
+            {create.error && <span className="text-sm text-destructive">{create.error.message}</span>}
+          </div>
+        </form>
+      </CardContent>
+    </Card>
   );
 }
 
@@ -124,6 +178,7 @@ function ToggleDone({ id, done }: { id: string; done: boolean }) {
       checked={checked}
       onChange={(e) => update.mutate({ id, done: e.target.checked })}
       aria-label="Done"
+      className="size-4 cursor-pointer rounded border-input accent-primary"
     />
   );
 }

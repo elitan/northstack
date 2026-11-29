@@ -24,11 +24,16 @@
     "paths": {
       "northstack": [
         "./northstack/index.ts"
+      ],
+      "@/*": [
+        "./*"
       ]
     }
   },
   "include": [
     "app",
+    "components",
+    "lib",
     "northstack",
     "vite.config.ts"
   ]

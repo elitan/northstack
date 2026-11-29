@@ -23,6 +23,7 @@ APP_FILES = (
     "server/Cargo.toml", "server/build.rs", "server/src/main.rs", "server/src/lib.rs",
     "server/src/state.rs", "web/package.json", "web/tsconfig.json", "web/vite.config.ts",
     "web/index.html", "web/playwright.config.ts", "web/e2e/app.spec.ts",
+    "web/components.json", "web/components/ui/", "web/lib/utils.ts",
 )
 
 

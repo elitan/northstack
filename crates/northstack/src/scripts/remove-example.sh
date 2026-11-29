@@ -42,13 +42,17 @@ cat > web/app/page.tsx <<'TSX'
 // "/": the home page.
 export default function Home() {
   return (
-    <>
+    <div className="space-y-3">
       <title>Home</title>
-      <h1>Your app starts here</h1>
-      <p className="muted">
-        Add a feature with <code>just new-feature &lt;name&gt;</code>, then follow the guide in docs/northstack.md.
+      <h1 className="text-2xl font-semibold tracking-tight">Your app starts here</h1>
+      <p className="text-sm text-muted-foreground">
+        Add a feature with{" "}
+        <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">
+          just new-feature &lt;name&gt;
+        </code>
+        , then follow the guide in docs/northstack.md.
       </p>
-    </>
+    </div>
   );
 }
 TSX

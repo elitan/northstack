@@ -10,6 +10,25 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Moved both `/_admin` and the `web/` app template to a clean **shadcn/ui Zinc**
+  theme:
+  - `/_admin` now uses standard shadcn/ui Zinc colors, subtle rounded cards,
+    badges, dialogs, and sans-serif typography (light, dark, and system themes)
+    while keeping all views, drawers, user/org management, and keyboard
+    shortcuts.
+  - New apps created with `northstack new` come preconfigured with Tailwind CSS
+    v4 (`@tailwindcss/vite`), `web/components.json`, `web/lib/utils.ts` (`cn`),
+    core shadcn/ui primitives under `web/components/ui/` (`Button`, `Input`,
+    `Textarea`, `Badge`, `Card`, `Label`, `Select`), and Zinc light/dark theme
+    tokens in `web/app/styles.css` (preserved by `just remove-example`).
+
+  **Upgrade:** `/_admin` updates automatically. Existing apps keep their current
+  `web/` styling; to adopt Tailwind CSS + shadcn/ui in an existing app, run
+  `cd web && bun add tailwindcss @tailwindcss/vite clsx tailwind-merge class-variance-authority lucide-react`,
+  add `tailwindcss()` and the `@/` alias to `web/vite.config.ts` /
+  `web/tsconfig.json`, and copy `web/components.json`, `web/lib/utils.ts`,
+  `web/components/ui/`, and `web/app/styles.css`.
+
 - User and organization management in `/_admin` (adds `blocked_at` /
   `blocked_reason` migration on `northstack_users`): click any user to edit
   profile, impersonate (1h session cookie), revoke sessions, block/unblock
