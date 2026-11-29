@@ -45,6 +45,7 @@ cleanup() {
   local pids; pids=$(jobs -p 2>/dev/null || true)
   [[ -n "$pids" ]] && kill $pids 2>/dev/null || true
   wait 2>/dev/null || true
+  [[ -L server/.sqlx ]] && rm -f server/.sqlx
   rm -f "$LOG"
   rm -rf "$BG_DIR"
 }
@@ -203,25 +204,61 @@ step test \
 # (an empty table and one with data can give different files), and CI checks
 # it against an empty database.
 #
-# `cargo sqlx prepare` touches workspace `src/{lib,main}.rs` mtimes to force
-# macro re-expansion, which would invalidate compiled binaries for subsequent
-# `just e2e` / `just check` runs. Snapshot and restore those mtimes afterward.
+# `cargo sqlx prepare` touches target root `.rs` mtimes to force macro
+# re-expansion. When only `server/` uses `sqlx::query*!` macros (the standard
+# northstack layout, including this framework repo), run `cargo sqlx prepare`
+# inside `server/` via a temporary `.sqlx -> ../.sqlx` symlink so unrelated
+# workspace crates (`crates/northstack`, `cli`) and their tests aren't dirtied
+# or re-checked. Fall back to `--workspace` if another workspace crate adds
+# compile-time SQLx macros, and always restore touched root mtimes afterward.
 sqlx_cache() {
   local db="${CARGO_TARGET_DIR:-target}/sqlx-prepare.db"
   mkdir -p "$(dirname "$db")"
   rm -f "$db" "$db-wal" "$db-shm"
+  local abs_db; abs_db="$(cd "$(dirname "$db")" && pwd)/$(basename "$db")"
   local ts_dir; ts_dir="$(mktemp -d)"
   local tracked=() f i=0
-  for f in server/src/lib.rs server/src/main.rs cli/src/main.rs crates/*/src/lib.rs crates/*/src/main.rs; do
+  for f in server/src/lib.rs server/src/main.rs server/src/bin/*.rs server/tests/*.rs server/tests/*/main.rs \
+           cli/src/main.rs crates/*/src/lib.rs crates/*/src/main.rs crates/*/src/bin/*.rs crates/*/tests/*.rs crates/*/tests/*/main.rs; do
     if [[ -f "$f" ]]; then
       touch -r "$f" "$ts_dir/$i"
       tracked+=("$f")
       i=$((i + 1))
     fi
   done
+
+  local server_only=1
+  if [[ -d server ]]; then
+    local manifest dir
+    for manifest in */Cargo.toml crates/*/Cargo.toml; do
+      [[ -f "$manifest" ]] || continue
+      dir="$(dirname "$manifest")"
+      [[ "$dir" == "server" ]] && continue
+      if grep -rhE --include='*.rs' 'sqlx::query(_as|_scalar)?!' "$dir/src" "$dir/tests" 2>/dev/null \
+           | grep -qvE '^\s*//'; then
+        server_only=0
+        break
+      fi
+    done
+  else
+    server_only=0
+  fi
+
   local rc=0
-  DATABASE_URL="sqlite:$db" "$NORTHSTACK" migrate >/dev/null &&
-    DATABASE_URL="sqlite:$db" cargo sqlx prepare --workspace "$@" -- --all-targets || rc=$?
+  if ! DATABASE_URL="sqlite:$abs_db" "$NORTHSTACK" migrate >/dev/null; then
+    rc=$?
+  elif [[ $server_only == 1 && ! -e server/.sqlx ]]; then
+    # In write mode, ensure root .sqlx exists so the symlink target is valid.
+    if [[ "${1:-}" != "--check" ]]; then
+      mkdir -p .sqlx
+    fi
+    ln -s ../.sqlx server/.sqlx
+    (cd server && DATABASE_URL="sqlite:$abs_db" cargo sqlx prepare "$@" -- --all-targets) || rc=$?
+    rm -f server/.sqlx
+  else
+    DATABASE_URL="sqlite:$abs_db" cargo sqlx prepare --workspace "$@" -- --all-targets || rc=$?
+  fi
+
   for i in "${!tracked[@]}"; do
     touch -r "$ts_dir/$i" "${tracked[$i]}"
   done

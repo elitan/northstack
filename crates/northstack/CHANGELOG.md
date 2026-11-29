@@ -14,8 +14,9 @@ version's section (`python3 scripts/release.py`).
   (`CARGO_MANIFEST_DIR`, `CARGO_PKG_*`, etc.) before CLI scripts run nested
   `cargo` commands (eliminating redundant `ring`/`rustls`/`northstack`
   rebuilds), enable `sqlx/sqlx-toml` on `northstack` so `cli` and `server`
-  share one compiled dependency graph, preserve source mtimes across
-  `cargo sqlx prepare`, run `gen-ts` directly against the compiled binary,
+  share one compiled dependency graph, scope `cargo sqlx prepare` to `server/`
+  when no other workspace crate uses SQLx query macros and preserve source
+  mtimes across it, run `gen-ts` directly against the compiled binary,
   only trigger `server/build.rs` on `web/dist` changes in release builds,
   install headless Chromium (`--only-shell`) in `just e2e` when running
   headless, overlap frontend/format (and optional `--e2e`) checks with Cargo
