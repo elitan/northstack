@@ -9,7 +9,7 @@ export default function NotePage({ params }: PageProps<{ id: string }>) {
   const note = api.notes.get.useQuery(
     { id: params.id },
     // Word count resets when the body changes: poll until the background job finishes.
-    { refetchInterval: (data) => (data?.wordCount === null ? 1000 : false) },
+    { refetchInterval: (data) => (data?.wordCount === null ? 250 : false) },
   );
   return (
     <>

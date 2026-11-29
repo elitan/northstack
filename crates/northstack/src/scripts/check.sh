@@ -38,9 +38,32 @@ done
 export CARGO_TERM_COLOR=never NO_COLOR=1
 
 LOG="$(mktemp)"
-trap 'rm -f "$LOG"' EXIT
+BG_DIR="$(mktemp -d)"
+cleanup() {
+  local pids; pids=$(jobs -p 2>/dev/null || true)
+  [[ -n "$pids" ]] && kill $pids 2>/dev/null || true
+  wait 2>/dev/null || true
+  rm -f "$LOG"
+  rm -rf "$BG_DIR"
+}
+trap cleanup EXIT
 START=$(date +%s)
 STEP_NO=0
+
+report_fail() {
+  local name="$1" hint="$2" elapsed="$3" log="$4"
+  printf 'FAIL %-10s %ss\n\n' "$name" "$elapsed"
+  # Keep the output short: diagnostics only, no progress noise.
+  local filtered
+  filtered=$(grep -vE '^\s*(Compiling|Checking|Finished|Running|Downloaded|Downloading|Updating|Blocking|Locking|Adding|warning: unused manifest)' "$log" \
+    | grep -vE '^\s*$' || true)
+  printf '%s\n' "$filtered" | head -n 80
+  local lines; lines=$(printf '%s\n' "$filtered" | wc -l | tr -d ' ')
+  [[ $lines -gt 80 ]] && echo "... ($lines lines total; showing the first 80)"
+  printf '\nhow to fix: %s\n' "$hint"
+  printf '\nFAILED at step %d (%s) after %ss\n' "$STEP_NO" "$name" "$(( $(date +%s) - START ))"
+  exit 1
+}
 
 # step <name> <hint> <command...>
 step() {
@@ -50,17 +73,33 @@ step() {
   if "$@" >"$LOG" 2>&1; then
     printf 'ok   %-10s %ss\n' "$name" "$(( $(date +%s) - t0 ))"
   else
-    printf 'FAIL %-10s %ss\n\n' "$name" "$(( $(date +%s) - t0 ))"
-    # Keep the output short: diagnostics only, no progress noise.
-    local filtered
-    filtered=$(grep -vE '^\s*(Compiling|Checking|Finished|Running|Downloaded|Downloading|Updating|Blocking|Locking|Adding|warning: unused manifest)' "$LOG" \
-      | grep -vE '^\s*$' || true)
-    printf '%s\n' "$filtered" | head -n 80
-    local lines; lines=$(printf '%s\n' "$filtered" | wc -l | tr -d ' ')
-    [[ $lines -gt 80 ]] && echo "... ($lines lines total; showing the first 80)"
-    printf '\nhow to fix: %s\n' "$hint"
-    printf '\nFAILED at step %d (%s) after %ss\n' "$STEP_NO" "$name" "$(( $(date +%s) - START ))"
-    exit 1
+    report_fail "$name" "$hint" "$(( $(date +%s) - t0 ))" "$LOG"
+  fi
+}
+
+# bg_start <name> <command...> / bg_wait <name> <hint>: overlap non-Cargo steps
+# (tsc, vite, rustfmt --check) with Cargo lint so they add zero wall-clock time.
+bg_start() {
+  local name="$1"; shift
+  (
+    local t0=$(date +%s) rc=0
+    "$@" >"$BG_DIR/$name.log" 2>&1 || rc=$?
+    printf '%s %s\n' "$rc" "$(( $(date +%s) - t0 ))" >"$BG_DIR/$name.meta"
+  ) &
+  eval "BG_PID_${name}=$!"
+}
+
+bg_wait() {
+  local name="$1" hint="$2" pid
+  eval "pid=\$BG_PID_${name}"
+  wait "$pid" || true
+  STEP_NO=$((STEP_NO + 1))
+  local rc elapsed
+  read -r rc elapsed <"$BG_DIR/$name.meta"
+  if [[ "$rc" == "0" ]]; then
+    printf 'ok   %-10s %ss\n' "$name" "$elapsed"
+  else
+    report_fail "$name" "$hint" "$elapsed" "$BG_DIR/$name.log"
   fi
 }
 
@@ -100,23 +139,30 @@ fi
 typecheck() {
   (cd web && bunx tsc -b --pretty false)
 }
-step typecheck \
-  "The frontend no longer matches the API. Current API types: web/northstack/types/ and web/northstack/procedures.ts. Update the React code; never edit generated files." \
-  typecheck
-
-if [[ $RELOAD == 1 && -f .dev/active ]]; then
-  step reload \
-    "The api compiled but crashed on startup. Read the log lines above (full log: .dev/api.log), fix, and run 'just check' again." \
-    "$NORTHSTACK" dev reload
-fi
+web_build() {
+  (cd web && bunx vite build --logLevel error)
+}
 
 if [[ $MODE == "check" ]]; then
+  step typecheck \
+    "The frontend no longer matches the API. Current API types: web/northstack/types/ and web/northstack/procedures.ts. Update the React code; never edit generated files." \
+    typecheck
+
+  if [[ $RELOAD == 1 && -f .dev/active ]]; then
+    step reload \
+      "The api compiled but crashed on startup. Read the log lines above (full log: .dev/api.log), fix, and run 'just check' again." \
+      "$NORTHSTACK" dev reload
+  fi
+
   printf '\nall checks passed in %ss (run with --full before committing)\n' "$(( $(date +%s) - START ))"
   exit 0
 fi
 
+# Overlap read-only / frontend checks with Cargo lint (they don't contend on target/).
+bg_start typecheck typecheck
+bg_start build web_build
 if [[ $MODE == "ci" ]]; then
-  step format "Run 'just fmt' and commit." cargo fmt --all --check
+  bg_start format cargo fmt --all --check
 else
   step format "rustfmt failed; fix the syntax error above." cargo fmt --all
 fi
@@ -124,6 +170,18 @@ fi
 step lint \
   "Fix the clippy findings above. Warnings are errors." \
   cargo clippy -q --workspace --all-targets --message-format short -- -D warnings
+
+bg_wait typecheck \
+  "The frontend no longer matches the API. Current API types: web/northstack/types/ and web/northstack/procedures.ts. Update the React code; never edit generated files."
+if [[ $MODE == "ci" ]]; then
+  bg_wait format "Run 'just fmt' and commit."
+fi
+
+if [[ $RELOAD == 1 && -f .dev/active ]]; then
+  step reload \
+    "The api compiled but crashed on startup. Read the log lines above (full log: .dev/api.log), fix, and run 'just check' again." \
+    "$NORTHSTACK" dev reload
+fi
 
 step test \
   "A test failed. Read the assertion above, fix the code (or the test if the behavior change is intended)." \
@@ -167,7 +225,6 @@ else
     sqlx_cache
 fi
 
-web_build() { (cd web && bunx vite build --logLevel error); }
-step build "The frontend build failed; see the error above." web_build
+bg_wait build "The frontend build failed; see the error above."
 
 printf '\nall checks passed in %ss\n' "$(( $(date +%s) - START ))"

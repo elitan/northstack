@@ -25,27 +25,28 @@ mkdir -p target/e2e
 
 (exec 3<>"/dev/tcp/localhost/$E2E_PORT_NUM") 2>/dev/null && die "port $E2E_PORT_NUM is in use (set E2E_PORT)"
 
-echo "build    frontend + binary"
-(cd web && bun run --silent build >/dev/null) || die "frontend build failed (run 'just check')"
-cargo build -q -p server --bin app
+if [[ "${E2E_SKIP_BUILD:-0}" != "1" ]]; then
+  echo "build    frontend + binary"
+  (cd web && bun run --silent build >/dev/null) || die "frontend build failed (run 'just check')"
+  cargo build -q -p server --bin app
+  # Downloads headless Chromium on the first run; a no-op after that.
+  PW_ARGS=(chromium --only-shell)
+  for a in "$@"; do
+    case "$a" in --headed|--ui|--debug) PW_ARGS=(chromium) ;; esac
+  done
+  (cd web && bunx playwright install "${PW_ARGS[@]}" >/dev/null)
+fi
 # Compile against the dev database (sqlx checks queries); run against the e2e one.
 DATABASE_URL="$E2E_DB" "$NORTHSTACK" db-reset --no-reload >/dev/null
-
-# Downloads headless Chromium on the first run; a no-op after that.
-PW_ARGS=(chromium --only-shell)
-for a in "$@"; do
-  case "$a" in --headed|--ui|--debug) PW_ARGS=(chromium) ;; esac
-done
-(cd web && bunx playwright install "${PW_ARGS[@]}" >/dev/null)
 
 echo "start    $E2E_URL (log: $LOG)"
 DATABASE_URL="$E2E_DB" PORT="$E2E_PORT_NUM" RUST_LOG=warn "${CARGO_TARGET_DIR:-target}/debug/app" >"$LOG" 2>&1 &
 APP=$!
 trap 'kill $APP 2>/dev/null || true; wait $APP 2>/dev/null || true' EXIT
-for _ in $(seq 1 60); do
+for _ in $(seq 1 600); do
   curl -fs "$E2E_URL/readyz" >/dev/null && break
   kill -0 $APP 2>/dev/null || { cat "$LOG" >&2; die "the app exited on start"; }
-  sleep 0.5
+  sleep 0.05
 done
 curl -fs "$E2E_URL/readyz" >/dev/null || { cat "$LOG" >&2; die "the app didn't become ready"; }
 

@@ -9,10 +9,10 @@ export default function NotesPage({ searchParams }: PageProps) {
   const { notes } = api.notes.list.useQuery(
     { search: searchParams.q, done: status === undefined ? undefined : status === "done" },
     // Word counts are filled in by a background job: poll until they arrive.
-    { refetchInterval: (data) => (data?.notes.some((n) => n.wordCount === null) ? 1000 : false) },
+    { refetchInterval: (data) => (data?.notes.some((n) => n.wordCount === null) ? 250 : false) },
   );
   const counting = notes.some((n) => n.wordCount === null);
-  const stats = api.notes.stats.useQuery(null, { refetchInterval: counting ? 1000 : false });
+  const stats = api.notes.stats.useQuery(null, { refetchInterval: counting ? 250 : false });
 
   return (
     <>
