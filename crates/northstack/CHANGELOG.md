@@ -10,6 +10,13 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- `App::run` now binds the HTTP listener before starting background workers and
+  cron, and supports IPv6 `HOST` addresses (`::`, `::1`); `Cron::run` no longer
+  skips consecutive 1-second slots or delays shutdown by 1 s; the missing-frontend
+  404 message now points to `just build` / `just dev` instead of `just web`.
+
+  **Upgrade:** nothing to do.
+
 - The frontend router no longer crashes on malformed percent-encoded URLs or
   paths starting with `//`, and lets same-page `#hash` links scroll natively;
   the RPC client falls back cleanly when a non-2xx JSON response isn't an

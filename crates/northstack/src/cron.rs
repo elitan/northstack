@@ -114,8 +114,11 @@ impl Cron {
         for entry in self.entries {
             let (pool, shutdown) = (pool.clone(), shutdown.clone());
             tasks.push(tokio::spawn(async move {
+                let mut after = Utc::now();
                 loop {
-                    let Some(next) = entry.schedule.upcoming(Utc).next() else { return };
+                    let Some(next) = entry.schedule.after(&after).next() else {
+                        return;
+                    };
                     let wait = (next - Utc::now()).to_std().unwrap_or_default();
                     tokio::select! {
                         _ = tokio::time::sleep(wait) => {}
@@ -126,8 +129,9 @@ impl Cron {
                         Ok(false) => tracing::debug!(cron = entry.name, at = %next, "cron already enqueued by another process"),
                         Err(e) => tracing::error!(cron = entry.name, error = %e, "cron enqueue failed"),
                     }
-                    // Make sure we move past this slot even with clock jitter.
-                    tokio::time::sleep(Duration::from_millis(1000)).await;
+                    // Advance past `next` (even if sleep woke slightly early) and past
+                    // `Utc::now()` (so slots missed while asleep are skipped).
+                    after = next.max(Utc::now());
                 }
             }));
         }

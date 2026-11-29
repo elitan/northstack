@@ -268,11 +268,23 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
         }
 
         let state = make_state(pool.clone(), config.clone()).await?;
-        let shutdown = CancellationToken::new();
-        tokio::spawn(wait_for_signal(shutdown.clone()));
-
         let run_http = matches!(mode, Mode::All | Mode::Serve);
         let run_workers_ = matches!(mode, Mode::All | Mode::Worker);
+
+        // Bind before starting workers or cron so an address error fails cleanly.
+        let listener = if run_http {
+            let ip: std::net::IpAddr = config
+                .host
+                .parse()
+                .map_err(|e| anyhow::anyhow!("invalid HOST {:?}: {e}", config.host))?;
+            let addr = SocketAddr::new(ip, config.port);
+            Some((addr, tokio::net::TcpListener::bind(addr).await?))
+        } else {
+            None
+        };
+
+        let shutdown = CancellationToken::new();
+        tokio::spawn(wait_for_signal(shutdown.clone()));
 
         let mut tasks = tokio::task::JoinSet::new();
         if run_workers_ {
@@ -288,19 +300,15 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
                 wc,
                 shutdown.clone(),
             ));
-        }
-        if run_workers_ {
             let cron = self.cron.clone();
             tasks.spawn(cron.run(pool.clone(), shutdown.clone()));
         }
-        if run_http {
+        if let Some((addr, listener)) = listener {
             let router = self.router(
                 state.clone(),
                 pool.clone(),
                 Duration::from_secs(config.request_timeout_secs),
             );
-            let addr: SocketAddr = format!("{}:{}", config.host, config.port).parse()?;
-            let listener = tokio::net::TcpListener::bind(addr).await?;
             tracing::info!(%addr, procedures = self.rpc.names().len(), "http listening");
             let token = shutdown.clone();
             tasks.spawn(async move {

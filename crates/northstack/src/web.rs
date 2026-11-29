@@ -50,7 +50,7 @@ pub(crate) async fn serve<E: RustEmbed>(uri: Uri) -> Response {
             .into_response(),
         None => (
             StatusCode::NOT_FOUND,
-            "frontend not built: run `just web` (or `just build` for a release binary)",
+            "frontend not built: run `just build` (or `just dev` for local development)",
         )
             .into_response(),
     }

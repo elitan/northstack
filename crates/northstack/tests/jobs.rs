@@ -594,3 +594,48 @@ async fn two_processes_on_one_file_never_double_process() {
     assert_eq!((runs, distinct), (N as i64, N as i64));
     other.close().await;
 }
+
+/// Cron fires consecutive 1-second slots without skipping every other second,
+/// and stops promptly on shutdown.
+#[tokio::test]
+async fn cron_runs_consecutive_slots_and_stops_promptly() {
+    let db = setup().await;
+    let pool = db.pool();
+    let cron = northstack::Cron::new().add("test.every_sec", "* * * * * *", |at| Record {
+        n: at.timestamp() as i32,
+    });
+    let shutdown = CancellationToken::new();
+    let task = tokio::spawn(cron.run(pool.clone(), shutdown.clone()));
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let keys: Vec<String> = loop {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT run_key FROM northstack_jobs WHERE run_key IS NOT NULL ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        if rows.len() >= 2 {
+            break rows;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "expected 2 cron slots, got {}",
+            rows.len()
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    let ts: Vec<i64> = keys
+        .iter()
+        .map(|k| k.rsplit(':').next().unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(ts[1] - ts[0], 1, "consecutive 1s slots: {keys:?}");
+
+    let stop_started = std::time::Instant::now();
+    shutdown.cancel();
+    task.await.unwrap();
+    assert!(
+        stop_started.elapsed() < Duration::from_millis(500),
+        "cron did not stop promptly on shutdown"
+    );
+}
