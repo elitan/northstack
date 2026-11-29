@@ -17,7 +17,11 @@
       --secondary-foreground: #18181b;
       --accent: #f4f4f5;
       --accent-foreground: #18181b;
+      --seg-active: #ffffff;
+      --table-head: #fafafa;
+      --row-hover: #fafafa;
       --border: #e4e4e7;
+      --border-hover: #d4d4d8;
       --input: #e4e4e7;
       --ring: #18181b;
       --primary: #18181b;
@@ -44,7 +48,7 @@
       --scrim: rgba(9, 9, 11, 0.45);
       --shadow-xs: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
       --shadow-sm: 0 1px 3px 0 rgba(0, 0, 0, 0.08), 0 1px 2px -1px rgba(0, 0, 0, 0.06);
-      --shadow-lg: 0 10px 30px -5px rgba(0, 0, 0, 0.14), 0 4px 10px -4px rgba(0, 0, 0, 0.08);
+      --shadow-lg: 0 12px 32px -6px rgba(0, 0, 0, 0.14), 0 4px 12px -4px rgba(0, 0, 0, 0.08);
       --code-bg: #fafafa;
       --json-key: #1d4ed8;
       --json-str: #047857;
@@ -63,14 +67,18 @@
       --foreground: #fafafa;
       --card: #09090b;
       --card-foreground: #fafafa;
-      --sidebar: #0e0e11;
+      --sidebar: #0d0d10;
       --muted: #18181b;
       --muted-foreground: #a1a1aa;
       --secondary: #27272a;
       --secondary-foreground: #fafafa;
       --accent: #27272a;
       --accent-foreground: #fafafa;
+      --seg-active: #27272a;
+      --table-head: #111114;
+      --row-hover: rgba(255, 255, 255, 0.032);
       --border: #27272a;
+      --border-hover: #3f3f46;
       --input: #27272a;
       --ring: #d4d4d8;
       --primary: #fafafa;
@@ -97,7 +105,7 @@
       --scrim: rgba(0, 0, 0, 0.72);
       --shadow-xs: 0 1px 2px 0 rgba(0, 0, 0, 0.25);
       --shadow-sm: 0 1px 3px 0 rgba(0, 0, 0, 0.35);
-      --shadow-lg: 0 20px 50px -10px rgba(0, 0, 0, 0.75);
+      --shadow-lg: 0 20px 50px -10px rgba(0, 0, 0, 0.78);
       --code-bg: #111114;
       --json-key: #93c5fd;
       --json-str: #6ee7b7;
@@ -135,7 +143,7 @@
     /* App Shell */
     .shell {
       display: grid;
-      grid-template-columns: 240px minmax(0, 1fr);
+      grid-template-columns: 244px minmax(0, 1fr);
       min-height: 100vh;
     }
 
@@ -214,7 +222,7 @@
       transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
     }
 
-    .cmd-trigger:hover { background: var(--accent); color: var(--foreground); }
+    .cmd-trigger:hover { background: var(--accent); color: var(--foreground); border-color: var(--border-hover); }
     .cmd-trigger svg { width: 14px; height: 14px; }
 
     .kbd {
@@ -270,7 +278,7 @@
       transition: background 100ms ease, color 100ms ease;
     }
 
-    .nav-item svg { width: 15px; height: 15px; opacity: 0.75; }
+    .nav-item svg { width: 15px; height: 15px; opacity: 0.72; }
     .nav-item:hover { background: var(--accent); color: var(--accent-foreground); }
     .nav-item:hover svg { opacity: 1; }
 
@@ -322,10 +330,10 @@
       font-size: 12px;
       font-weight: 500;
       cursor: pointer;
-      transition: background 100ms ease;
+      transition: background 100ms ease, border-color 100ms ease;
     }
 
-    .live-pill:hover { background: var(--accent); }
+    .live-pill:hover { background: var(--accent); border-color: var(--border-hover); }
     .live-meta {
       margin-left: auto;
       font-family: var(--font-mono);
@@ -378,7 +386,7 @@
 
     .theme-seg button:hover { color: var(--foreground); }
     .theme-seg button.active {
-      background: var(--background);
+      background: var(--seg-active);
       color: var(--foreground);
       box-shadow: var(--shadow-xs);
     }
@@ -395,7 +403,7 @@
       top: 0;
       z-index: 10;
       height: 52px;
-      padding: 0 24px;
+      padding: 0 28px;
       display: flex;
       align-items: center;
       background: var(--topbar-bg);
@@ -406,7 +414,6 @@
 
     .topbar-inner {
       width: 100%;
-      max-width: 1280px;
       display: flex;
       align-items: center;
       gap: 12px;
@@ -456,8 +463,7 @@
 
     .content {
       width: 100%;
-      max-width: 1328px;
-      padding: 20px 24px 40px;
+      padding: 20px 28px 40px;
       flex: 1;
     }
 
@@ -497,7 +503,7 @@
       border-color: var(--border);
       box-shadow: var(--shadow-xs);
     }
-    .btn-secondary:hover:not(:disabled) { background: var(--accent); color: var(--accent-foreground); }
+    .btn-secondary:hover:not(:disabled) { background: var(--accent); color: var(--accent-foreground); border-color: var(--border-hover); }
 
     .btn-ghost { background: transparent; color: var(--muted-foreground); }
     .btn-ghost:hover:not(:disabled) { background: var(--accent); color: var(--accent-foreground); }
@@ -567,9 +573,9 @@
       transition: border-color 120ms ease, background 120ms ease;
     }
 
-    .metric-cell:hover { background: var(--muted); }
+    .metric-cell:hover { background: var(--row-hover); border-color: var(--border-hover); }
     .metric-cell.static { cursor: default; }
-    .metric-cell.static:hover { background: var(--card); }
+    .metric-cell.static:hover { background: var(--card); border-color: var(--border); }
 
     .metric-head {
       display: flex;
@@ -619,7 +625,7 @@
     /* Grid & Cards */
     .split-grid {
       display: grid;
-      grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+      grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
       gap: 16px;
       align-items: start;
     }
@@ -642,12 +648,30 @@
       border-bottom: 1px solid var(--border);
     }
 
+    .panel-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
     .panel-title {
       font-size: 13.5px;
       font-weight: 600;
       letter-spacing: -0.01em;
       color: var(--foreground);
       margin: 0;
+    }
+
+    .panel-count {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--muted-foreground);
+      background: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 9999px;
+      padding: 0 7px;
+      line-height: 1.6;
+      font-variant-numeric: tabular-nums;
     }
 
     .panel-link {
@@ -676,7 +700,7 @@
     }
 
     .list-row:last-child { border-bottom: 0; }
-    .list-row:hover { background: var(--muted); }
+    .list-row:hover { background: var(--row-hover); }
 
     .status-col { width: 76px; flex-shrink: 0; }
 
@@ -694,18 +718,19 @@
       padding: 3px;
       border-radius: var(--radius);
       background: var(--muted);
+      border: 1px solid var(--border);
       gap: 2px;
     }
 
     .segmented button {
       border: 0;
-      border-radius: var(--radius-md);
+      border-radius: calc(var(--radius-md) - 1px);
       background: transparent;
       color: var(--muted-foreground);
       font-family: inherit;
       font-size: 12.5px;
       font-weight: 500;
-      height: 28px;
+      height: 27px;
       padding: 0 11px;
       cursor: pointer;
       display: inline-flex;
@@ -717,7 +742,7 @@
     .segmented button:hover { color: var(--foreground); }
 
     .segmented button.active {
-      background: var(--background);
+      background: var(--seg-active);
       color: var(--foreground);
       box-shadow: var(--shadow-xs);
     }
@@ -728,14 +753,16 @@
       font-variant-numeric: tabular-nums;
     }
 
+    .segmented button.active .seg-count { color: var(--foreground); opacity: 0.7; }
+
     .search-box {
       position: relative;
       flex: 1;
       min-width: 210px;
-      max-width: 360px;
+      max-width: 380px;
     }
 
-    .search-box svg {
+    .search-box .search-ico {
       position: absolute;
       left: 10px;
       top: 50%;
@@ -749,7 +776,7 @@
     .search-input {
       width: 100%;
       height: 34px;
-      padding: 0 10px 0 32px;
+      padding: 0 30px 0 32px;
       background: var(--background);
       border: 1px solid var(--input);
       border-radius: var(--radius-md);
@@ -766,6 +793,25 @@
       border-color: var(--ring);
       box-shadow: 0 0 0 2px var(--background), 0 0 0 3.5px var(--ring);
     }
+
+    .search-clear {
+      position: absolute;
+      right: 6px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 22px;
+      height: 22px;
+      border: 0;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--muted-foreground);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+    }
+
+    .search-clear:hover { background: var(--accent); color: var(--foreground); }
+    .search-clear svg { width: 12px; height: 12px; }
 
     /* Data Tables */
     .table-wrap {
@@ -785,7 +831,7 @@
       font-weight: 500;
       color: var(--muted-foreground);
       border-bottom: 1px solid var(--border);
-      background: var(--muted);
+      background: var(--table-head);
       white-space: nowrap;
     }
 
@@ -797,11 +843,12 @@
 
     tbody tr:last-child td { border-bottom: 0; }
     tbody tr.clickable { cursor: pointer; transition: background 100ms ease; }
-    tbody tr.clickable:hover { background: var(--muted); }
+    tbody tr.clickable:hover { background: var(--row-hover); }
     tbody tr.row-dead td:first-child { box-shadow: inset 3px 0 0 var(--destructive); }
 
     .row-actions {
       display: inline-flex;
+      align-items: center;
       gap: 6px;
       opacity: 0;
       transition: opacity 100ms ease;
@@ -810,6 +857,15 @@
     tbody tr:hover .row-actions,
     tbody tr.row-dead .row-actions,
     .row-actions:focus-within { opacity: 1; }
+
+    .row-chevron {
+      color: var(--muted-foreground);
+      opacity: 0.35;
+      transition: opacity 100ms ease, transform 100ms ease;
+      display: inline-flex;
+    }
+
+    tbody tr:hover .row-chevron { opacity: 0.9; transform: translateX(2px); }
 
     /* Badges */
     .tag {
@@ -880,7 +936,7 @@
       transition: background 100ms ease, border-color 100ms ease;
     }
 
-    .chip:hover { background: var(--accent); border-color: var(--muted-foreground); }
+    .chip:hover { background: var(--accent); border-color: var(--border-hover); }
     .chip svg { width: 11px; height: 11px; opacity: 0.6; }
 
     .avatar {
@@ -900,19 +956,40 @@
     /* Split Mailbox */
     .mail-split {
       display: grid;
-      grid-template-columns: 320px minmax(0, 1fr);
+      grid-template-columns: 340px minmax(0, 1fr);
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: var(--radius);
       box-shadow: var(--shadow-xs);
+      height: calc(100vh - 104px);
       min-height: 520px;
       overflow: hidden;
     }
 
-    .mail-list {
+    .mail-sidebar {
       border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+
+    .mail-sidebar-head {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--table-head);
+    }
+
+    .mail-sidebar-head .search-box {
+      max-width: none;
+      min-width: 0;
+    }
+
+    .mail-list {
+      flex: 1;
       overflow-y: auto;
-      max-height: 640px;
     }
 
     .mail-item {
@@ -925,7 +1002,7 @@
       gap: 3px;
     }
 
-    .mail-item:hover { background: var(--muted); }
+    .mail-item:hover { background: var(--row-hover); }
     .mail-item.active { background: var(--accent); }
 
     .mail-item-top {
@@ -938,7 +1015,12 @@
     .mail-subject { font-weight: 600; font-size: 13px; color: var(--foreground); }
     .mail-snippet { font-size: 12px; color: var(--muted-foreground); }
 
-    .mail-reader { display: flex; flex-direction: column; min-width: 0; }
+    .mail-reader {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+    }
 
     .mail-reader-head {
       padding: 16px 20px;
@@ -955,11 +1037,38 @@
       font-size: 12.5px;
     }
 
-    .mail-body-wrap { padding: 16px 20px; flex: 1; }
+    .mail-links-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 8px 12px;
+      border: 1px solid var(--info-border);
+      border-radius: var(--radius-md);
+      background: var(--info-soft);
+      font-size: 12px;
+    }
+
+    .mail-links-bar .link-url {
+      flex: 1;
+      min-width: 160px;
+      color: var(--info-text);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+    }
+
+    .mail-body-wrap {
+      padding: 16px 20px;
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+    }
 
     .mail-iframe {
       width: 100%;
-      min-height: 360px;
+      flex: 1;
+      min-height: 340px;
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
       background: #ffffff;
@@ -1074,9 +1183,13 @@
     }
 
     .alert-box-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
       color: var(--destructive-text);
       font-weight: 600;
-      margin-bottom: 3px;
+      margin-bottom: 4px;
     }
 
     .alert-box-body {
@@ -1117,12 +1230,12 @@
       display: flex;
       align-items: flex-start;
       justify-content: center;
-      padding-top: 14vh;
+      padding-top: 13vh;
       animation: fadeIn 100ms ease;
     }
 
     .cmd-dialog {
-      width: min(500px, 92vw);
+      width: min(520px, 92vw);
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: var(--radius);
@@ -1152,10 +1265,19 @@
     .cmd-input::placeholder { color: var(--muted-foreground); }
 
     .cmd-list {
-      max-height: 320px;
+      max-height: 340px;
       overflow-y: auto;
       padding: 6px;
     }
+
+    .cmd-group-label {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--muted-foreground);
+      padding: 8px 10px 4px;
+    }
+
+    .cmd-group-label:first-child { padding-top: 4px; }
 
     .cmd-row {
       display: flex;
@@ -1177,6 +1299,20 @@
     .cmd-row.selected, .cmd-row:hover { background: var(--accent); color: var(--accent-foreground); }
     .cmd-row svg { width: 14px; height: 14px; color: var(--muted-foreground); }
     .cmd-row-hint { margin-left: auto; font-family: var(--font-mono); font-size: 11px; color: var(--muted-foreground); }
+
+    .cmd-foot {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 8px 14px;
+      border-top: 1px solid var(--border);
+      background: var(--table-head);
+      font-size: 11.5px;
+      color: var(--muted-foreground);
+    }
+
+    .cmd-foot span { display: inline-flex; align-items: center; gap: 5px; }
+    .cmd-foot .kbd { margin-left: 0; }
 
     /* Toasts */
     .toasts {
@@ -1285,7 +1421,7 @@
     .drawer-section-head {
       padding: 10px 14px;
       border-bottom: 1px solid var(--border);
-      background: var(--muted);
+      background: var(--table-head);
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -1349,8 +1485,8 @@
     @media (max-width: 1024px) {
       .telemetry-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .split-grid { grid-template-columns: 1fr; }
-      .mail-split { grid-template-columns: 1fr; }
-      .mail-list { border-right: 0; border-bottom: 1px solid var(--border); max-height: 240px; }
+      .mail-split { grid-template-columns: 1fr; height: auto; }
+      .mail-sidebar { border-right: 0; border-bottom: 1px solid var(--border); max-height: 280px; }
     }
 
     @media (max-width: 820px) {
@@ -1397,6 +1533,9 @@
       menu: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="18" y2="18"/></svg>',
       alert: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>',
       check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>',
+      chevron: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>',
+      external: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>',
+      terminal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>',
     };
 
     const NAV_GROUPS = [
@@ -1424,8 +1563,14 @@
       },
     ];
 
+    const VALID_TABS = new Set(["overview", "jobs", "cron", "users", "files", "emails", "backups"]);
+    const initialTab = (() => {
+      const h = location.hash.replace(/^#/, "");
+      return VALID_TABS.has(h) ? h : "overview";
+    })();
+
     const state = {
-      tab: "overview",
+      tab: initialTab,
       overview: null,
       jobStatus: "all",
       jobSearch: "",
@@ -1486,8 +1631,41 @@
       return s.firstElementChild || s;
     }
 
+    function searchBox(value, placeholder, onChange) {
+      const inp = el("input", {
+        class: "search-input",
+        placeholder,
+        value,
+      });
+      const clearBtn = el("button", {
+        class: "search-clear",
+        type: "button",
+        title: "Clear search",
+        style: value ? "" : "display:none",
+        onclick: () => {
+          inp.value = "";
+          clearBtn.style.display = "none";
+          onChange("");
+          inp.focus();
+        },
+      }, icon("x"));
+      inp.addEventListener("input", (e) => {
+        clearBtn.style.display = e.target.value ? "" : "none";
+        onChange(e.target.value);
+      });
+      const ico = icon("search");
+      ico.classList.add("search-ico");
+      return el("div", { class: "search-box" }, ico, inp, clearBtn);
+    }
+
     function wrapEmailHtml(html) {
-      return `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;padding:20px 24px;font-family:"Inter",-apple-system,BlinkMacSystemFont,sans-serif;font-size:14px;line-height:1.6;color:#09090b;background:#fff}a{color:#18181b;text-decoration:underline}h1,h2,h3{letter-spacing:-0.02em;margin-top:0}</style></head><body>${html}</body></html>`;
+      return `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><style>body{margin:0;padding:20px 24px;font-family:"Inter",-apple-system,BlinkMacSystemFont,sans-serif;font-size:14px;line-height:1.6;color:#09090b;background:#fff}a{color:#18181b;text-decoration:underline}h1,h2,h3{letter-spacing:-0.02em;margin-top:0}</style></head><body>${html}</body></html>`;
+    }
+
+    function extractLinks(text, html) {
+      const src = `${text || ""}\n${html || ""}`;
+      const matches = src.match(/https?:\/\/[^\s"'<>)\]]+/g) || [];
+      return [...new Set(matches.map((u) => u.replace(/[.,;:!?]+$/, "")))];
     }
 
     function fmtBytes(n) {
@@ -1561,6 +1739,19 @@
     function shortId(id) {
       const s = String(id);
       return s.length > 13 ? `${s.slice(0, 8)}…${s.slice(-4)}` : s;
+    }
+
+    function sortCronSoonest(entries) {
+      return [...entries].sort((a, b) => new Date(a.nextRunAt).getTime() - new Date(b.nextRunAt).getTime());
+    }
+
+    function sortJobsActionable(jobs) {
+      const rank = { dead: 0, running: 1, queued: 2, done: 3 };
+      return [...jobs].sort((a, b) => {
+        const ra = rank[a.status] ?? 9;
+        const rb = rank[b.status] ?? 9;
+        return ra !== rb ? ra - rb : b.id - a.id;
+      });
     }
 
     function copyText(text, label = "Copied to clipboard") {
@@ -1698,7 +1889,7 @@
           el("button", {
             class: "live-pill",
             type: "button",
-            title: "Toggle 5-second auto refresh",
+            title: ov ? `SQLite ${ov.journalMode.toUpperCase()} (${fmtBytes(ov.dbSizeBytes)}) · Click to toggle 5s auto refresh` : "Toggle 5s auto refresh",
             onclick: () => {
               state.live = !state.live;
               renderShellChrome();
@@ -1707,7 +1898,7 @@
           },
             el("span", { class: `pulse-dot${state.live ? " on" : ""}` }),
             state.live ? "Live" : "Paused",
-            ov ? el("span", { class: "live-meta num" }, fmtUptime(ov.uptimeSecs)) : null,
+            ov ? el("span", { class: "live-meta num" }, `up ${fmtUptime(ov.uptimeSecs)}`) : null,
           ),
           el("div", { class: "theme-seg", role: "group", "aria-label": "Theme" },
             [["system", "System"], ["light", "Light"], ["dark", "Dark"]].map(([val, lbl]) => el("button", {
@@ -1762,13 +1953,24 @@
       );
     }
 
-    function switchTab(id) {
+    function switchTab(id, opts = {}) {
+      if (!VALID_TABS.has(id)) return;
       state.tab = id;
       state.topbarActions = [];
       state.mobileNavOpen = false;
+      if (!opts.fromHash && location.hash !== `#${id}`) {
+        history.pushState(null, "", `#${id}`);
+      }
       renderShellChrome();
       loadCurrent();
     }
+
+    window.addEventListener("hashchange", () => {
+      const h = location.hash.replace(/^#/, "");
+      if (VALID_TABS.has(h) && h !== state.tab) {
+        switchTab(h, { fromHash: true });
+      }
+    });
 
     function renderLogin(msg) {
       state.unauthed = true;
@@ -1781,7 +1983,7 @@
         autofocus: true,
       });
       const errBox = el("div", { class: "alert-box", style: msg ? "" : "display:none" },
-        el("div", { class: "alert-box-head" }, "Access denied"),
+        el("div", { class: "alert-box-head" }, el("span", {}, "Access denied")),
         el("div", { class: "alert-box-body" }, msg || ""),
       );
       const submitBtn = el("button", { class: "btn btn-primary", type: "submit", style: "width:100%;height:36px" }, "Sign in");
@@ -1866,23 +2068,23 @@
 
     function cmdEntries() {
       const items = [
-        { label: "Go to Overview", hint: "G O", icon: "overview", run: () => switchTab("overview") },
-        { label: "Go to Jobs", hint: "G J", icon: "jobs", run: () => switchTab("jobs") },
-        { label: "View Dead Jobs", hint: "Filter", icon: "alert", run: () => { state.jobStatus = "dead"; switchTab("jobs"); } },
-        { label: "Go to Cron", hint: "G C", icon: "cron", run: () => switchTab("cron") },
-        { label: "Go to Users & Orgs", hint: "G U", icon: "users", run: () => switchTab("users") },
-        { label: "Go to Files", hint: "G F", icon: "files", run: () => switchTab("files") },
-        { label: "Go to Mailbox", hint: "G M", icon: "emails", run: () => switchTab("emails") },
-        { label: "Go to Backups", hint: "G B", icon: "backups", run: () => switchTab("backups") },
-        { label: "Retry all dead jobs", hint: "Action", icon: "rotate", run: () => doRetryAllDead() },
-        { label: "Run database backup", hint: "Action", icon: "backups", run: () => doRunBackup() },
-        { label: state.live ? "Pause live updates" : "Resume live updates", hint: "Toggle", icon: "refresh", run: () => { state.live = !state.live; renderShellChrome(); } },
-        { label: "Switch to Light theme", hint: "Theme", icon: "overview", run: () => setTheme("light") },
-        { label: "Switch to Dark theme", hint: "Theme", icon: "overview", run: () => setTheme("dark") },
-        { label: "Switch to System theme", hint: "Theme", icon: "overview", run: () => setTheme("system") },
+        { group: "Navigation", label: "Go to Overview", hint: "G O", icon: "overview", run: () => switchTab("overview") },
+        { group: "Navigation", label: "Go to Jobs", hint: "G J", icon: "jobs", run: () => switchTab("jobs") },
+        { group: "Navigation", label: "View Dead Jobs", hint: "Filter", icon: "alert", run: () => { state.jobStatus = "dead"; switchTab("jobs"); } },
+        { group: "Navigation", label: "Go to Cron", hint: "G C", icon: "cron", run: () => switchTab("cron") },
+        { group: "Navigation", label: "Go to Users & Orgs", hint: "G U", icon: "users", run: () => switchTab("users") },
+        { group: "Navigation", label: "Go to Files", hint: "G F", icon: "files", run: () => switchTab("files") },
+        { group: "Navigation", label: "Go to Mailbox", hint: "G M", icon: "emails", run: () => switchTab("emails") },
+        { group: "Navigation", label: "Go to Backups", hint: "G B", icon: "backups", run: () => switchTab("backups") },
+        { group: "Actions", label: "Retry all dead jobs", hint: "Action", icon: "rotate", run: () => doRetryAllDead() },
+        { group: "Actions", label: "Run database backup", hint: "Action", icon: "backups", run: () => doRunBackup() },
+        { group: "Actions", label: state.live ? "Pause live updates" : "Resume live updates", hint: "Toggle", icon: "refresh", run: () => { state.live = !state.live; renderShellChrome(); } },
+        { group: "Appearance", label: "Switch to Light theme", hint: "Theme", icon: "overview", run: () => setTheme("light") },
+        { group: "Appearance", label: "Switch to Dark theme", hint: "Theme", icon: "overview", run: () => setTheme("dark") },
+        { group: "Appearance", label: "Switch to System theme", hint: "Theme", icon: "overview", run: () => setTheme("system") },
       ];
       const q = state.cmdQuery.trim().toLowerCase();
-      return q ? items.filter((i) => i.label.toLowerCase().includes(q) || i.hint.toLowerCase().includes(q)) : items;
+      return q ? items.filter((i) => i.label.toLowerCase().includes(q) || i.group.toLowerCase().includes(q) || i.hint.toLowerCase().includes(q)) : items;
     }
 
     function renderOverlays() {
@@ -1908,7 +2110,15 @@
               el("span", { class: "muted num", style: "margin-left:auto;font-size:12.5px" }, `Attempts ${j.attempts}/${j.maxAttempts}`),
             ),
             j.lastError ? el("div", { class: "alert-box" },
-              el("div", { class: "alert-box-head" }, `Failed on attempt ${j.attempts} of ${j.maxAttempts}`),
+              el("div", { class: "alert-box-head" },
+                el("span", {}, `Failed on attempt ${j.attempts} of ${j.maxAttempts}`),
+                el("button", {
+                  class: "btn btn-ghost btn-sm",
+                  type: "button",
+                  style: "height:22px;padding:0 6px;font-size:11px;color:var(--destructive-text)",
+                  onclick: () => copyText(j.lastError, "Copied error message"),
+                }, icon("copy"), "Copy"),
+              ),
               el("div", { class: "alert-box-body mono" }, j.lastError),
             ) : null,
             el("div", { class: "kv-grid" },
@@ -1935,7 +2145,7 @@
                 closeOverlays();
                 loadCurrent();
               },
-            }, icon("rotate"), "Retry job"),
+            }, icon("rotate"), j.status === "done" ? "Re-run job" : "Retry job"),
             el("button", {
               class: "btn btn-danger",
               type: "button",
@@ -1962,6 +2172,14 @@
 
             const nameInp = el("input", { class: "input-sm", style: "width:100%", value: u.name || "", placeholder: "Display name" });
             const emailInp = el("input", { class: "input-sm", style: "width:100%", value: u.email, placeholder: "email@example.com" });
+            const saveBtn = el("button", { class: "btn btn-primary btn-sm", type: "submit", disabled: true }, "Save changes");
+            const syncDirty = () => {
+              const dirty = nameInp.value !== (u.name || "") || emailInp.value !== u.email;
+              saveBtn.disabled = !dirty;
+            };
+            nameInp.addEventListener("input", syncDirty);
+            emailInp.addEventListener("input", syncDirty);
+
             const blockReasonInp = el("input", { class: "input-sm", style: "flex:1;min-width:140px", placeholder: "Reason (optional)" });
 
             bodyNodes = [
@@ -1971,12 +2189,12 @@
                 copyChip(u.email, u.email),
               ),
               blocked ? el("div", { class: "alert-box" },
-                el("div", { class: "alert-box-head" }, `Account suspended ${fmtRel(u.blockedAt)}`),
+                el("div", { class: "alert-box-head" }, el("span", {}, `Account suspended ${fmtRel(u.blockedAt)}`)),
                 el("div", { class: "alert-box-body" }, u.blockedReason || "No reason recorded. All active sessions were revoked."),
               ) : null,
               impersonated ? el("div", { class: "impersonate-banner" },
                 el("span", {}, `Signed in as ${u.email} for 1 hour`),
-                el("a", { class: "btn btn-primary btn-sm", href: "/", target: "_blank", rel: "noopener" }, "Open app ↗"),
+                el("a", { class: "btn btn-primary btn-sm", href: "/", target: "_blank", rel: "noopener" }, "Open app", icon("external")),
               ) : null,
               el("div", { class: "kv-grid" },
                 kv("Active sessions", String(u.sessionCount)),
@@ -2006,9 +2224,7 @@
                     el("div", {}, el("label", { class: "field-label" }, "Name"), nameInp),
                     el("div", {}, el("label", { class: "field-label" }, "Email"), emailInp),
                   ),
-                  el("div", { class: "action-row" },
-                    el("button", { class: "btn btn-primary btn-sm", type: "submit" }, "Save changes"),
-                  ),
+                  el("div", { class: "action-row" }, saveBtn),
                 ),
               ),
               el("div", { class: "drawer-section" },
@@ -2025,6 +2241,7 @@
                         el("div", { class: "muted mono", style: "font-size:11.5px" }, `/${o.orgSlug}`),
                       ),
                       tag(o.role),
+                      el("span", { class: "row-chevron" }, icon("chevron")),
                     )),
               ),
               el("div", { class: "drawer-section" },
@@ -2143,6 +2360,13 @@
 
           const orgNameInp = el("input", { class: "input-sm", style: "width:100%", value: org.name, placeholder: "Organization name" });
           const orgSlugInp = el("input", { class: "input-sm", style: "width:100%", value: org.slug, placeholder: "slug" });
+          const saveOrgBtn = el("button", { class: "btn btn-primary btn-sm", type: "submit", disabled: true }, "Save changes");
+          const syncOrgDirty = () => {
+            saveOrgBtn.disabled = orgNameInp.value === org.name && orgSlugInp.value === org.slug;
+          };
+          orgNameInp.addEventListener("input", syncOrgDirty);
+          orgSlugInp.addEventListener("input", syncOrgDirty);
+
           const addEmailInp = el("input", { class: "input-sm", style: "flex:1;min-width:140px", placeholder: "user@example.com" });
           const addRoleSel = el("select", { class: "select-sm" },
             ["member", "admin", "owner"].map((r) => el("option", { value: r }, r.charAt(0).toUpperCase() + r.slice(1))),
@@ -2176,9 +2400,7 @@
                   el("div", {}, el("label", { class: "field-label" }, "Name"), orgNameInp),
                   el("div", {}, el("label", { class: "field-label" }, "Slug"), orgSlugInp),
                 ),
-                el("div", { class: "action-row" },
-                  el("button", { class: "btn btn-primary btn-sm", type: "submit" }, "Save changes"),
-                ),
+                el("div", { class: "action-row" }, saveOrgBtn),
               ),
             ),
             el("div", { class: "drawer-section" },
@@ -2239,7 +2461,7 @@
                     }),
               el("form", {
                 class: "drawer-section-body",
-                style: "border-top:1px solid var(--border);background:var(--muted)",
+                style: "border-top:1px solid var(--border);background:var(--table-head)",
                 onsubmit: async (e) => {
                   e.preventDefault();
                   try {
@@ -2369,6 +2591,12 @@
             el("div", { class: "cmd-dialog" },
               el("div", { class: "cmd-input-wrap" }, icon("search"), inp, el("span", { class: "kbd" }, "ESC")),
               el("div", { class: "cmd-list", id: "cmd-list" }),
+              el("div", { class: "cmd-foot" },
+                el("span", {}, el("span", { class: "kbd" }, "↑↓"), "Navigate"),
+                el("span", {}, el("span", { class: "kbd" }, "↵"), "Select"),
+                el("span", {}, el("span", { class: "kbd" }, "/"), "Filter"),
+                el("span", {}, el("span", { class: "kbd" }, "R"), "Refresh"),
+              ),
             ),
           ),
         );
@@ -2386,11 +2614,22 @@
         box.replaceChildren(el("div", { class: "muted", style: "padding:18px;text-align:center;font-size:12.5px" }, "No results found."));
         return;
       }
-      box.replaceChildren(...list.map((item, idx) => el("button", {
-        class: `cmd-row${idx === state.cmdIdx ? " selected" : ""}`,
-        type: "button",
-        onclick: () => { closeOverlays(); item.run(); },
-      }, icon(item.icon), item.label, el("span", { class: "cmd-row-hint" }, item.hint))));
+      const rows = [];
+      let lastGroup = null;
+      list.forEach((item, idx) => {
+        if (item.group !== lastGroup) {
+          lastGroup = item.group;
+          rows.push(el("div", { class: "cmd-group-label" }, item.group));
+        }
+        rows.push(el("button", {
+          class: `cmd-row${idx === state.cmdIdx ? " selected" : ""}`,
+          type: "button",
+          onmouseenter: () => { state.cmdIdx = idx; },
+          onclick: () => { closeOverlays(); item.run(); },
+        }, icon(item.icon), item.label, el("span", { class: "cmd-row-hint" }, item.hint)));
+      });
+      box.replaceChildren(...rows);
+      box.querySelector(".cmd-row.selected")?.scrollIntoView({ block: "nearest" });
     }
 
     function kv(label, val, title) {
@@ -2458,7 +2697,7 @@
         if (ex.status === 401) renderLogin();
         else if (content) {
           content.replaceChildren(el("div", { class: "alert-box" },
-            el("div", { class: "alert-box-head" }, "Request failed"),
+            el("div", { class: "alert-box-head" }, el("span", {}, "Request failed")),
             el("div", { class: "alert-box-body" }, ex.message),
           ));
         }
@@ -2533,7 +2772,10 @@
 
       const recentJobsPanel = el("div", { class: "panel" },
         el("div", { class: "panel-head" },
-          el("h2", { class: "panel-title" }, "Recent Jobs"),
+          el("div", { class: "panel-title-wrap" },
+            el("h2", { class: "panel-title" }, "Recent Jobs"),
+            el("span", { class: "panel-count" }, totalJobs),
+          ),
           el("button", { class: "panel-link", type: "button", onclick: () => switchTab("jobs") }, "View all →"),
         ),
         ov.recentJobs.length
@@ -2556,15 +2798,19 @@
           : emptyState("No jobs yet", "Enqueued background jobs will appear here."),
       );
 
+      const cronSorted = sortCronSoonest(ov.cronEntries);
       const cronPanel = el("div", { class: "panel" },
         el("div", { class: "panel-head" },
-          el("h2", { class: "panel-title" }, "Scheduled Cron"),
+          el("div", { class: "panel-title-wrap" },
+            el("h2", { class: "panel-title" }, "Scheduled Cron"),
+            el("span", { class: "panel-count" }, cronSorted.length),
+          ),
           el("button", { class: "panel-link", type: "button", onclick: () => switchTab("cron") }, "View all →"),
         ),
-        ov.cronEntries.length
-          ? ov.cronEntries.map((c) => el("div", { class: "list-row", style: "cursor:default" },
+        cronSorted.length
+          ? cronSorted.map((c) => el("div", { class: "list-row", style: "cursor:default" },
               el("div", { style: "min-width:0;flex:1" },
-                el("div", { class: "truncate", style: "font-weight:500;color:var(--foreground)" }, c.name),
+                el("div", { class: "mono truncate", style: "font-weight:500;color:var(--foreground)" }, c.name),
                 el("div", { class: "muted", style: "font-size:12px" },
                   `${humanCron(c.expr)} · Next ${fmtRel(c.nextRunAt)}`,
                 ),
@@ -2581,7 +2827,10 @@
       const recentBackups = backupsData.history.slice(0, 3);
       const backupsPanel = el("div", { class: "panel" },
         el("div", { class: "panel-head" },
-          el("h2", { class: "panel-title" }, "Latest Backups"),
+          el("div", { class: "panel-title-wrap" },
+            el("h2", { class: "panel-title" }, "Latest Backups"),
+            el("span", { class: "panel-count" }, backupsData.history.length),
+          ),
           el("button", { class: "panel-link", type: "button", onclick: () => switchTab("backups") }, "View all →"),
         ),
         recentBackups.length
@@ -2604,7 +2853,8 @@
     }
 
     async function renderJobs(container, ov) {
-      const jobs = await api(`/jobs?status=${encodeURIComponent(state.jobStatus)}`);
+      const rawJobs = await api(`/jobs?status=${encodeURIComponent(state.jobStatus)}`);
+      const jobs = state.jobStatus === "all" ? sortJobsActionable(rawJobs) : rawJobs;
       const counts = ov.jobCounts;
       const total = counts.queued + counts.running + counts.done + counts.dead;
 
@@ -2625,13 +2875,6 @@
           onclick: () => { state.jobStatus = val; loadCurrent(); },
         }, label, el("span", { class: "seg-count" }, cnt))),
       );
-
-      const searchInput = el("input", {
-        class: "search-input",
-        placeholder: "Filter by kind, ID, payload, or error…",
-        value: state.jobSearch,
-        oninput: (e) => { state.jobSearch = e.target.value; drawTable(); },
-      });
 
       const tableHost = el("div");
 
@@ -2660,14 +2903,14 @@
               el("th", { style: "width:96px" }, "Status"),
               el("th", { style: "width:84px" }, "Attempts"),
               el("th", { style: "width:104px" }, "Created"),
-              el("th", { style: "width:112px;text-align:right" }, "Actions"),
+              el("th", { style: "width:128px;text-align:right" }, "Actions"),
             )),
             el("tbody", {}, filtered.map((j) => el("tr", {
               class: `clickable${j.status === "dead" ? " row-dead" : ""}`,
               onclick: () => openDrawer("job", j),
             },
               el("td", { class: "mono muted num" }, `#${j.id}`),
-              el("td", { style: "max-width:480px" },
+              el("td", { style: "max-width:520px" },
                 el("div", { class: "mono truncate", style: "font-weight:500;color:var(--foreground)" }, j.kind),
                 j.lastError
                   ? el("div", { class: "danger-text truncate", style: "font-size:12px" }, j.lastError)
@@ -2687,7 +2930,7 @@
                       toast(`Re-queued job #${j.id}`);
                       loadCurrent();
                     },
-                  }, "Retry"),
+                  }, j.status === "done" ? "Re-run" : "Retry"),
                   el("button", {
                     class: "btn btn-ghost btn-icon btn-sm",
                     type: "button",
@@ -2708,13 +2951,13 @@
 
       drawTable();
       container.replaceChildren(
-        el("div", { class: "toolbar" }, seg, el("div", { class: "search-box" }, icon("search"), searchInput)),
+        el("div", { class: "toolbar" }, seg, searchBox(state.jobSearch, "Filter by kind, ID, payload, or error…", (v) => { state.jobSearch = v; drawTable(); })),
         tableHost,
       );
     }
 
     async function renderCron(container) {
-      const entries = await api("/cron/details");
+      const entries = sortCronSoonest(await api("/cron/details"));
       renderTopbar();
 
       if (!entries.length) {
@@ -2724,38 +2967,65 @@
         return;
       }
 
-      container.replaceChildren(el("div", { class: "table-wrap" },
-        el("table", {},
-          el("thead", {}, el("tr", {},
-            el("th", {}, "Schedule"),
-            el("th", {}, "Cadence"),
-            el("th", {}, "Job Kind"),
-            el("th", {}, "Next Run"),
-            el("th", { style: "width:100px;text-align:right" }, "Action"),
-          )),
-          el("tbody", {}, entries.map((c) => el("tr", {},
-            el("td", { style: "font-weight:500;color:var(--foreground)" }, c.name),
-            el("td", {},
-              el("div", { style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap" },
-                el("span", {}, humanCron(c.expr)),
-                copyChip(c.expr),
-              ),
-            ),
-            el("td", { class: "mono muted" }, c.kind),
-            el("td", { title: fmtExact(c.nextRunAt) },
-              el("span", { class: "num", style: "font-weight:500" }, fmtRel(c.nextRunAt)),
-              el("span", { class: "muted", style: "margin-left:8px;font-size:12px" }, fmtExact(c.nextRunAt)),
-            ),
-            el("td", { style: "text-align:right" },
-              el("button", {
-                class: "btn btn-secondary btn-sm",
-                type: "button",
-                onclick: () => doFireCron(c.name),
-              }, icon("play"), "Run"),
-            ),
-          ))),
+      const soonest = entries[0];
+      const summary = el("div", { class: "telemetry-strip", style: "grid-template-columns:repeat(3,minmax(0,1fr))" },
+        el("div", { class: "metric-cell static" },
+          el("div", { class: "metric-head" }, "Active Schedules", icon("cron")),
+          el("div", { class: "metric-val", style: "font-size:20px" }, entries.length),
+          el("div", { class: "metric-sub" }, "Evaluated once per slot"),
         ),
-      ));
+        el("div", { class: "metric-cell static" },
+          el("div", { class: "metric-head" }, "Next Scheduled Run", icon("play")),
+          el("div", { class: "metric-val", style: "font-size:20px" }, soonest ? fmtRel(soonest.nextRunAt) : "—"),
+          el("div", { class: "metric-sub mono truncate" }, soonest ? soonest.name : "—"),
+        ),
+        el("div", { class: "metric-cell static" },
+          el("div", { class: "metric-head" }, "Clock", icon("overview")),
+          el("div", { class: "metric-val", style: "font-size:20px" }, "UTC"),
+          el("div", { class: "metric-sub" }, "6-field cron expressions"),
+        ),
+      );
+
+      container.replaceChildren(
+        summary,
+        el("div", { class: "table-wrap" },
+          el("table", {},
+            el("thead", {}, el("tr", {},
+              el("th", {}, "Schedule"),
+              el("th", {}, "Cadence"),
+              el("th", {}, "Job Kind"),
+              el("th", {}, "Next Run"),
+              el("th", { style: "width:100px;text-align:right" }, "Action"),
+            )),
+            el("tbody", {}, entries.map((c, idx) => el("tr", {},
+              el("td", {},
+                el("div", { style: "display:flex;align-items:center;gap:8px" },
+                  el("span", { class: "mono", style: "font-weight:500;color:var(--foreground)" }, c.name),
+                  idx === 0 ? tag("running", "Next up") : null,
+                ),
+              ),
+              el("td", {},
+                el("div", { style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap" },
+                  el("span", {}, humanCron(c.expr)),
+                  copyChip(c.expr),
+                ),
+              ),
+              el("td", { class: "mono muted" }, c.kind),
+              el("td", { title: fmtExact(c.nextRunAt) },
+                el("span", { class: "num", style: "font-weight:500" }, fmtRel(c.nextRunAt)),
+                el("span", { class: "muted", style: "margin-left:8px;font-size:12px" }, fmtExact(c.nextRunAt)),
+              ),
+              el("td", { style: "text-align:right" },
+                el("button", {
+                  class: "btn btn-secondary btn-sm",
+                  type: "button",
+                  onclick: () => doFireCron(c.name),
+                }, icon("play"), "Run"),
+              ),
+            ))),
+          ),
+        ),
+      );
     }
 
     async function renderUsers(container) {
@@ -2777,13 +3047,6 @@
         }, label, el("span", { class: "seg-count" }, cnt))),
       );
 
-      const searchInput = el("input", {
-        class: "search-input",
-        placeholder: "Search by name, email, slug, or ID…",
-        value: state.usersSearch,
-        oninput: (e) => { state.usersSearch = e.target.value; drawBody(); },
-      });
-
       const host = el("div");
 
       function drawBody() {
@@ -2793,7 +3056,7 @@
             ? users.filter((u) => u.email.toLowerCase().includes(q) || (u.name || "").toLowerCase().includes(q) || u.id.toLowerCase().includes(q))
             : users;
           if (!list.length) {
-            host.replaceChildren(el("div", { class: "panel" }, emptyState("No users found", "Signed-up accounts will appear here.")));
+            host.replaceChildren(el("div", { class: "panel" }, emptyState("No users found", q ? "Try adjusting your search query." : "Signed-up accounts will appear here.")));
             return;
           }
           host.replaceChildren(el("div", { class: "table-wrap" },
@@ -2805,6 +3068,7 @@
                 el("th", { style: "width:78px" }, "Orgs"),
                 el("th", {}, "User ID"),
                 el("th", { style: "width:110px" }, "Joined"),
+                el("th", { style: "width:36px" }, ""),
               )),
               el("tbody", {}, list.map((u) => {
                 const blocked = Boolean(u.blockedAt);
@@ -2826,6 +3090,7 @@
                   el("td", { class: "num muted" }, u.orgCount),
                   el("td", {}, copyChip(u.id, shortId(u.id))),
                   el("td", { class: "muted num", style: "font-size:12.5px", title: fmtExact(u.createdAt) }, fmtRel(u.createdAt)),
+                  el("td", { style: "text-align:right" }, el("span", { class: "row-chevron" }, icon("chevron"))),
                 );
               })),
             ),
@@ -2835,7 +3100,7 @@
             ? orgs.filter((o) => o.name.toLowerCase().includes(q) || o.slug.toLowerCase().includes(q) || o.id.toLowerCase().includes(q))
             : orgs;
           if (!list.length) {
-            host.replaceChildren(el("div", { class: "panel" }, emptyState("No organizations", "Enable organizations with Auth::new().organizations().")));
+            host.replaceChildren(el("div", { class: "panel" }, emptyState("No organizations", q ? "Try adjusting your search query." : "Enable organizations with Auth::new().organizations().")));
             return;
           }
           host.replaceChildren(el("div", { class: "table-wrap" },
@@ -2845,6 +3110,7 @@
                 el("th", {}, "Slug"),
                 el("th", { style: "width:100px" }, "Members"),
                 el("th", { style: "width:110px" }, "Created"),
+                el("th", { style: "width:36px" }, ""),
               )),
               el("tbody", {}, list.map((o) => el("tr", {
                 class: "clickable",
@@ -2859,6 +3125,7 @@
                 el("td", {}, copyChip(o.slug, `/${o.slug}`)),
                 el("td", { class: "num muted" }, o.memberCount),
                 el("td", { class: "muted num", style: "font-size:12.5px", title: fmtExact(o.createdAt) }, fmtRel(o.createdAt)),
+                el("td", { style: "text-align:right" }, el("span", { class: "row-chevron" }, icon("chevron"))),
               ))),
             ),
           ));
@@ -2867,7 +3134,7 @@
 
       drawBody();
       container.replaceChildren(
-        el("div", { class: "toolbar" }, seg, el("div", { class: "search-box" }, icon("search"), searchInput)),
+        el("div", { class: "toolbar" }, seg, searchBox(state.usersSearch, "Search by name, email, slug, or ID…", (v) => { state.usersSearch = v; drawBody(); })),
         host,
       );
     }
@@ -2893,13 +3160,6 @@
         }, label, el("span", { class: "seg-count" }, cnt))),
       );
 
-      const searchInput = el("input", {
-        class: "search-input",
-        placeholder: "Search by filename, type, owner, or ID…",
-        value: state.filesSearch,
-        oninput: (e) => { state.filesSearch = e.target.value; drawTable(); },
-      });
-
       const host = el("div");
 
       function drawTable() {
@@ -2919,7 +3179,7 @@
 
         if (!list.length) {
           host.replaceChildren(el("div", { class: "panel" },
-            emptyState("No files found", "Files uploaded via POST /files or files::put appear here."),
+            emptyState("No files found", q ? "Try adjusting your search query." : "Files uploaded via POST /files or files::put appear here."),
           ));
           return;
         }
@@ -2933,42 +3193,65 @@
               el("th", {}, "Owner"),
               el("th", { style: "width:90px" }, "Size"),
               el("th", { style: "width:104px" }, "Uploaded"),
+              el("th", { style: "width:84px;text-align:right" }, "Actions"),
             )),
-            el("tbody", {}, list.map((f) => el("tr", {
-              class: "clickable",
-              onclick: () => openDrawer("file", f),
-            },
-              el("td", {},
-                el("div", { style: "display:flex;align-items:center;gap:10px" },
-                  el("div", { class: "ext-badge" }, fileExt(f.filename, f.contentType)),
-                  el("div", { style: "min-width:0" },
-                    el("div", { class: "truncate", style: "font-weight:500;color:var(--foreground)" }, f.filename || "(unnamed)"),
-                    el("div", { class: "muted mono", style: "font-size:11.5px" }, shortId(f.id)),
+            el("tbody", {}, list.map((f) => {
+              const url = `/files/${encodeURIComponent(f.id)}`;
+              return el("tr", {
+                class: "clickable",
+                onclick: () => openDrawer("file", f),
+              },
+                el("td", {},
+                  el("div", { style: "display:flex;align-items:center;gap:10px" },
+                    el("div", { class: "ext-badge" }, fileExt(f.filename, f.contentType)),
+                    el("div", { style: "min-width:0" },
+                      el("div", { class: "truncate", style: "font-weight:500;color:var(--foreground)" }, f.filename || "(unnamed)"),
+                      el("div", { class: "muted mono", style: "font-size:11.5px" }, shortId(f.id)),
+                    ),
                   ),
                 ),
-              ),
-              el("td", { class: "mono muted" }, f.contentType),
-              el("td", {}, tag(f.public ? "public" : "private", f.public ? "Public" : "Private")),
-              el("td", {},
-                el("div", { style: "font-size:12.5px" }, f.uploaderEmail || "—"),
-                f.orgName ? el("div", { class: "muted", style: "font-size:11.5px" }, f.orgName) : null,
-              ),
-              el("td", { class: "num muted" }, fmtBytes(f.sizeBytes)),
-              el("td", { class: "muted num", style: "font-size:12.5px", title: fmtExact(f.createdAt) }, fmtRel(f.createdAt)),
-            ))),
+                el("td", { class: "mono muted" }, f.contentType),
+                el("td", {}, tag(f.public ? "public" : "private", f.public ? "Public" : "Private")),
+                el("td", {},
+                  el("div", { style: "font-size:12.5px" }, f.uploaderEmail || "—"),
+                  el("div", { class: "muted", style: "font-size:11.5px" }, f.orgName || "Personal"),
+                ),
+                el("td", { class: "num muted" }, fmtBytes(f.sizeBytes)),
+                el("td", { class: "muted num", style: "font-size:12.5px", title: fmtExact(f.createdAt) }, fmtRel(f.createdAt)),
+                el("td", { style: "text-align:right;white-space:nowrap" },
+                  el("div", { class: "row-actions" },
+                    el("button", {
+                      class: "btn btn-ghost btn-icon btn-sm",
+                      type: "button",
+                      title: "Copy URL",
+                      onclick: (e) => { e.stopPropagation(); copyText(url, `Copied ${url}`); },
+                    }, icon("copy")),
+                    el("a", {
+                      class: "btn btn-ghost btn-icon btn-sm",
+                      href: `${url}?download=1`,
+                      target: "_blank",
+                      rel: "noopener",
+                      title: "Download file",
+                      onclick: (e) => e.stopPropagation(),
+                    }, icon("download")),
+                  ),
+                ),
+              );
+            })),
           ),
         ));
       }
 
       drawTable();
       container.replaceChildren(
-        el("div", { class: "toolbar" }, seg, el("div", { class: "search-box" }, icon("search"), searchInput)),
+        el("div", { class: "toolbar" }, seg, searchBox(state.filesSearch, "Search by filename, type, owner, or ID…", (v) => { state.filesSearch = v; drawTable(); })),
         host,
       );
     }
 
     async function renderEmails(container) {
-      const emails = await api("/emails");
+      const rawEmails = await api("/emails");
+      const emails = [...rawEmails].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
       renderTopbar();
 
       if (!emails.length) {
@@ -2982,14 +3265,9 @@
         state.selectedEmailId = emails[0].id;
       }
 
-      const searchInput = el("input", {
-        class: "search-input",
-        placeholder: "Search subject, recipient, or body…",
-        value: state.mailSearch,
-        oninput: (e) => { state.mailSearch = e.target.value; drawSplit(); },
-      });
-
-      const host = el("div");
+      const listContainer = el("div", { class: "mail-list" });
+      const readerContainer = el("div", { class: "mail-reader" });
+      const countBadge = el("span", { class: "panel-count" }, emails.length);
 
       function drawSplit() {
         const q = state.mailSearch.trim().toLowerCase();
@@ -3000,8 +3278,11 @@
               m.textBody.toLowerCase().includes(q))
           : emails;
 
+        countBadge.textContent = String(filtered.length);
+
         if (!filtered.length) {
-          host.replaceChildren(el("div", { class: "panel" }, emptyState("No matching emails", "Try a different search query.")));
+          listContainer.replaceChildren(emptyState("No matching emails", "Try a different search query."));
+          readerContainer.replaceChildren(emptyState("No email selected", "Clear your search filter to view messages."));
           return;
         }
 
@@ -3009,9 +3290,10 @@
         state.selectedEmailId = active.id;
         const hasHtml = Boolean(active.htmlBody);
         const mode = hasHtml ? state.mailMode : "text";
+        const links = extractLinks(active.textBody, active.htmlBody);
 
-        const listPane = el("div", { class: "mail-list" },
-          filtered.map((m) => el("div", {
+        listContainer.replaceChildren(
+          ...filtered.map((m) => el("div", {
             class: `mail-item${m.id === active.id ? " active" : ""}`,
             onclick: () => { state.selectedEmailId = m.id; drawSplit(); },
           },
@@ -3024,14 +3306,14 @@
           )),
         );
 
-        const readerPane = el("div", { class: "mail-reader" },
+        readerContainer.replaceChildren(
           el("div", { class: "mail-reader-head" },
             el("div", { style: "display:flex;align-items:flex-start;justify-content:space-between;gap:12px" },
-              el("div", {},
+              el("div", { style: "min-width:0" },
                 el("h2", { style: "margin:0;font-size:15px;font-weight:600;letter-spacing:-0.015em" }, active.subject),
                 el("div", { style: "margin-top:6px" }, tag(active.status)),
               ),
-              el("div", { style: "display:flex;align-items:center;gap:8px" },
+              el("div", { style: "display:flex;align-items:center;gap:8px;flex-shrink:0" },
                 hasHtml && el("div", { class: "segmented" },
                   el("button", { class: mode === "html" ? "active" : "", type: "button", onclick: () => { state.mailMode = "html"; drawSplit(); } }, "HTML"),
                   el("button", { class: mode === "text" ? "active" : "", type: "button", onclick: () => { state.mailMode = "text"; drawSplit(); } }, "Text"),
@@ -3048,22 +3330,44 @@
               el("span", { class: "muted" }, "From"), el("span", { class: "mono muted" }, active.sender),
               el("span", { class: "muted" }, "Date"), el("span", { class: "muted num" }, `${fmtExact(active.createdAt)} (${fmtRel(active.createdAt)})`),
             ),
+            links.length ? el("div", { class: "mail-links-bar" },
+              el("span", { style: "font-weight:600;color:var(--info-text)" }, "Link"),
+              el("span", { class: "link-url truncate", title: links[0] }, links[0]),
+              el("button", {
+                class: "btn btn-secondary btn-sm",
+                type: "button",
+                onclick: () => copyText(links[0], "Copied link"),
+              }, icon("copy"), "Copy"),
+              el("a", {
+                class: "btn btn-primary btn-sm",
+                href: links[0],
+                target: "_blank",
+                rel: "noopener",
+              }, "Open", icon("external")),
+            ) : null,
           ),
           el("div", { class: "mail-body-wrap" },
             mode === "html" && active.htmlBody
-              ? el("iframe", { class: "mail-iframe", sandbox: "", srcdoc: wrapEmailHtml(active.htmlBody), title: active.subject })
+              ? el("iframe", {
+                  class: "mail-iframe",
+                  sandbox: "allow-popups allow-popups-to-escape-sandbox",
+                  srcdoc: wrapEmailHtml(active.htmlBody),
+                  title: active.subject,
+                })
               : el("pre", { class: "code-block" }, active.textBody),
           ),
         );
-
-        host.replaceChildren(el("div", { class: "mail-split" }, listPane, readerPane));
       }
 
       drawSplit();
-      container.replaceChildren(
-        el("div", { class: "toolbar" }, el("div", { class: "search-box" }, icon("search"), searchInput)),
-        host,
+      const sidebarPane = el("div", { class: "mail-sidebar" },
+        el("div", { class: "mail-sidebar-head" },
+          searchBox(state.mailSearch, "Search mailbox…", (v) => { state.mailSearch = v; drawSplit(); }),
+          countBadge,
+        ),
+        listContainer,
       );
+      container.replaceChildren(el("div", { class: "mail-split" }, sidebarPane, readerContainer));
     }
 
     async function renderBackups(container) {
@@ -3106,10 +3410,14 @@
                 el("th", { style: "width:104px" }, "Size"),
                 el("th", { style: "width:96px" }, "Status"),
                 el("th", { style: "width:230px" }, "Created"),
+                el("th", { style: "width:136px;text-align:right" }, "Restore"),
               )),
               el("tbody", {}, data.history.map((b) => el("tr", {},
                 el("td", {},
-                  copyChip(b.key),
+                  el("div", { style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap" },
+                    copyChip(b.key),
+                    latest && b.key === latest.key ? tag("running", "Latest") : null,
+                  ),
                   b.error ? el("div", { class: "danger-text", style: "font-size:12px;margin-top:4px" }, b.error) : null,
                 ),
                 el("td", { class: "num muted" }, fmtBytes(b.sizeBytes)),
@@ -3117,6 +3425,16 @@
                 el("td", { title: fmtExact(b.createdAt) },
                   el("span", { class: "num", style: "font-weight:500" }, fmtRel(b.createdAt)),
                   el("span", { class: "muted", style: "margin-left:8px;font-size:12px" }, fmtExact(b.createdAt)),
+                ),
+                el("td", { style: "text-align:right;white-space:nowrap" },
+                  el("div", { class: "row-actions" },
+                    el("button", {
+                      class: "btn btn-secondary btn-sm",
+                      type: "button",
+                      title: `Copy restore command: app restore ${b.key}`,
+                      onclick: () => copyText(`app restore ${b.key}`, "Copied restore command"),
+                    }, icon("terminal"), "Copy CLI"),
+                  ),
                 ),
               ))),
             ),
@@ -3140,6 +3458,12 @@
       }
       if (state.unauthed || state.cmdOpen || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
 
+      if (e.key === "/") {
+        const inp = document.querySelector(".search-input");
+        if (inp) { e.preventDefault(); inp.focus(); inp.select(); }
+        return;
+      }
+
       const k = e.key.toLowerCase();
       if (gChord) {
         gChord = false;
@@ -3158,7 +3482,8 @@
     });
 
     setInterval(() => {
-      if (state.live && !state.unauthed && !state.drawer && !state.cmdOpen && !document.hidden) {
+      const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "");
+      if (state.live && !state.unauthed && !state.drawer && !state.cmdOpen && !typing && !document.hidden) {
         loadCurrent();
       }
     }, 5000);

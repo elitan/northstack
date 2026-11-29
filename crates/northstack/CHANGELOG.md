@@ -14,8 +14,13 @@ version's section (`python3 scripts/release.py`).
   theme:
   - `/_admin` now uses standard shadcn/ui Zinc colors, subtle rounded cards,
     badges, dialogs, and sans-serif typography (light, dark, and system themes)
-    while keeping all views, drawers, user/org management, and keyboard
-    shortcuts.
+    with full-width responsive layouts, URL hash routing (`#overview`, `#jobs`,
+    etc.), `/` search focus with inline clear buttons, focus-safe 5s live
+    polling, actionable job ordering (`dead` → `running` → `queued` → `done`),
+    soonest-first cron schedules with summary cards, newest-first full-height
+    Mailbox with smart detected-link Open/Copy bar, quick file URL/download row
+    actions, backup `app restore` CLI copy, grouped `⌘K` command dialog, and
+    dirty-checked user/org edit sheets.
   - New apps created with `northstack new` come preconfigured with Tailwind CSS
     v4 (`@tailwindcss/vite`), `web/components.json`, `web/lib/utils.ts` (`cn`),
     core shadcn/ui primitives under `web/components/ui/` (`Button`, `Input`,
