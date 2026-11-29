@@ -10,6 +10,14 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Built-in ops / admin dashboard (`App::admin(Admin::new())`) at `/_admin`:
+  fail-closed by default (authorizes via `ADMIN_TOKEN`, `Admin::allow(|user| ...)`,
+  or `Admin::allow_localhost()`), with views and actions for overview stats,
+  jobs (inspect & retry dead jobs), cron triggers, users & orgs, captured
+  mailbox, and on-demand backups.
+
+  **Upgrade:** nothing to do.
+
 - Built-in SQLite backups (`App::backups(BackupConfig::from_env())`): live
   `VACUUM INTO` snapshots uploaded to S3/local [`Storage`], retention pruning
   (`BACKUP_KEEP`), daily cron schedule (`BACKUP_SCHEDULE`), history in

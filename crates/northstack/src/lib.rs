@@ -12,6 +12,7 @@
 //! - [`cpu`]: thread pool for CPU-heavy work
 //! - [`App`]: one binary with `all | serve | worker | migrate | gen-ts` modes
 
+pub mod admin;
 pub mod app;
 pub mod auth;
 pub mod backup;
@@ -32,6 +33,7 @@ pub mod telemetry;
 pub mod testing;
 mod web;
 
+pub use admin::Admin;
 pub use app::{App, Config, migrate};
 pub use auth::{Auth, AuthSession, AuthUser};
 pub use backup::{BackupConfig, BackupRecord};

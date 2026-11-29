@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>northstack · Ops</title>
+  <style>
+    :root {
+      --bg: #fafaf9; --fg: #1c1917; --muted: #78716c; --border: #e7e5e4;
+      --card: #ffffff; --accent: #0f766e; --danger: #b91c1c; --warn: #b45309;
+      font-family: system-ui, -apple-system, sans-serif; color: var(--fg); background: var(--bg);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #1c1917; --fg: #f5f5f4; --muted: #a8a29e; --border: #44403c;
+        --card: #292524; --accent: #2dd4bf; --danger: #f87171; --warn: #fbbf24;
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-size: 14px; line-height: 1.45; }
+    header { max-width: 1000px; margin: 0 auto; padding: 16px; display: flex; gap: 16px; align-items: center; border-bottom: 1px solid var(--border); }
+    header strong { color: var(--accent); font-size: 16px; margin-right: auto; }
+    nav { display: flex; gap: 6px; flex-wrap: wrap; }
+    nav button { background: transparent; color: var(--muted); border: 1px solid transparent; padding: 6px 10px; border-radius: 6px; cursor: pointer; font: inherit; }
+    nav button.active { color: var(--fg); border-color: var(--border); background: var(--card); font-weight: 600; }
+    main { max-width: 1000px; margin: 0 auto; padding: 20px 16px 64px; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 18px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+    .card .label { color: var(--muted); font-size: 12px; }
+    .card .val { font-size: 22px; font-weight: 700; margin-top: 2px; }
+    .card .val.danger { color: var(--danger); }
+    table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { font-size: 12px; color: var(--muted); font-weight: 600; }
+    tr:last-child td { border-bottom: 0; }
+    .row { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
+    button.btn { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; font: inherit; }
+    button.btn.sec { background: transparent; color: var(--fg); border: 1px solid var(--border); }
+    button.btn.danger { background: transparent; color: var(--danger); border: 1px solid var(--border); }
+    button:disabled { opacity: .5; cursor: default; }
+    input, select { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; }
+    .pill { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--border); }
+    .pill.dead, .pill.failed { color: var(--danger); border-color: var(--danger); }
+    .pill.running, .pill.queued { color: var(--warn); border-color: var(--warn); }
+    .muted { color: var(--muted); }
+    .err { color: var(--danger); }
+    pre { margin: 6px 0 0; padding: 8px; background: var(--bg); border-radius: 6px; overflow-x: auto; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+    .login { max-width: 360px; margin: 60px auto; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 20px; display: grid; gap: 10px; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>northstack ops</strong>
+    <nav id="nav"></nav>
+    <button class="btn sec" id="refresh-btn">Refresh</button>
+  </header>
+  <main id="app"><p class="muted">Loading…</p></main>
+  <script>
+    const TABS = [
+      ["overview", "Overview"],
+      ["jobs", "Jobs"],
+      ["cron", "Cron"],
+      ["users", "Users & Orgs"],
+      ["emails", "Mailbox"],
+      ["backups", "Backups"],
+    ];
+    let tab = "overview";
+    let jobStatus = "all";
+
+    function el(tag, attrs = {}, ...children) {
+      const n = document.createElement(tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        if (k === "class") n.className = v;
+        else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+        else if (v !== undefined && v !== null) n.setAttribute(k, v);
+      }
+      for (const c of children.flat()) {
+        if (c === null || c === undefined || c === false) continue;
+        n.append(c instanceof Node ? c : document.createTextNode(String(c)));
+      }
+      return n;
+    }
+
+    async function api(path, opts = {}) {
+      const res = await fetch(`/_admin/api${path}`, {
+        method: opts.method || "GET",
+        headers: opts.body ? { "content-type": "application/json" } : undefined,
+        body: opts.body ? JSON.stringify(opts.body) : undefined,
+      });
+      if (res.status === 401) throw Object.assign(new Error("Unauthorized"), { status: 401 });
+      const text = await res.text();
+      const data = text ? JSON.parse(text) : null;
+      if (!res.ok) throw new Error(data?.message || `HTTP ${res.status}`);
+      return data;
+    }
+
+    function fmtBytes(n) {
+      if (n < 1024) return `${n} B`;
+      if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+      return `${(n / 1048576).toFixed(2)} MB`;
+    }
+
+    function renderNav() {
+      const nav = document.getElementById("nav");
+      nav.replaceChildren(...TABS.map(([id, label]) =>
+        el("button", { class: tab === id ? "active" : "", onclick: () => { tab = id; render(); } }, label)
+      ));
+    }
+
+    function renderLogin(msg) {
+      const app = document.getElementById("app");
+      const input = el("input", { type: "password", placeholder: "ADMIN_TOKEN", autofocus: "true" });
+      const err = el("p", { class: "err" }, msg || "");
+      const form = el("form", {
+        class: "login",
+        onsubmit: async (e) => {
+          e.preventDefault();
+          err.textContent = "";
+          try {
+            await api("/login", { method: "POST", body: { token: input.value } });
+            render();
+          } catch (ex) {
+            err.textContent = ex.message;
+          }
+        },
+      },
+        el("h2", { style: "margin:0" }, "Admin sign in"),
+        el("p", { class: "muted", style: "margin:0" }, "Enter ADMIN_TOKEN or sign in with an authorized account."),
+        input,
+        el("button", { class: "btn", type: "submit" }, "Sign in"),
+        err,
+      );
+      app.replaceChildren(form);
+    }
+
+    async function render() {
+      renderNav();
+      const app = document.getElementById("app");
+      try {
+        if (tab === "overview") {
+          const d = await api("/overview");
+          const cards = el("div", { class: "cards" },
+            card("DB size", fmtBytes(d.dbSizeBytes)),
+            card("Journal", d.journalMode),
+            card("Jobs queued", d.jobCounts.queued),
+            card("Jobs running", d.jobCounts.running),
+            card("Jobs dead", d.jobCounts.dead, d.jobCounts.dead > 0 ? "danger" : ""),
+            card("Users", d.usersCount),
+            card("Orgs", d.orgsCount),
+            card("Mailbox", d.emailsCount),
+            card("Backups", d.backupsCount),
+          );
+          app.replaceChildren(cards);
+        } else if (tab === "jobs") {
+          const jobs = await api(`/jobs?status=${encodeURIComponent(jobStatus)}`);
+          const sel = el("select", {
+            onchange: (e) => { jobStatus = e.target.value; render(); },
+          }, ...["all", "dead", "queued", "running", "done"].map((s) => {
+            const o = el("option", { value: s }, s);
+            if (s === jobStatus) o.selected = true;
+            return o;
+          }));
+          const toolbar = el("div", { class: "row" },
+            el("span", { class: "muted" }, "Status:"), sel,
+            el("button", {
+              class: "btn sec",
+              onclick: async () => { await api("/jobs/retry-dead", { method: "POST" }); render(); },
+            }, "Retry all dead"),
+          );
+          const rows = jobs.map((j) => el("tr", {},
+            el("td", {}, j.id),
+            el("td", {}, el("strong", {}, j.kind), el("pre", {}, j.payload)),
+            el("td", {}, el("span", { class: `pill ${j.status}` }, j.status)),
+            el("td", {}, `${j.attempts}/${j.maxAttempts}`),
+            el("td", {}, j.lastError ? el("span", { class: "err" }, j.lastError) : el("span", { class: "muted" }, "—")),
+            el("td", {}, el("div", { class: "row", style: "margin:0" },
+              j.status !== "running" && el("button", {
+                class: "btn sec",
+                onclick: async () => { await api(`/jobs/${j.id}/retry`, { method: "POST" }); render(); },
+              }, "Retry"),
+              el("button", {
+                class: "btn danger",
+                onclick: async () => { await api(`/jobs/${j.id}/delete`, { method: "POST" }); render(); },
+              }, "Delete"),
+            )),
+          ));
+          app.replaceChildren(toolbar, jobs.length ? el("table", {},
+            el("thead", {}, el("tr", {}, el("th", {}, "ID"), el("th", {}, "Kind & Payload"), el("th", {}, "Status"), el("th", {}, "Attempts"), el("th", {}, "Last error"), el("th", {}, "Actions"))),
+            el("tbody", {}, rows),
+          ) : el("p", { class: "muted" }, "No jobs found."));
+        } else if (tab === "cron") {
+          const names = await api("/cron");
+          const msg = el("p", { class: "muted" });
+          const rows = names.map((name) => el("tr", {},
+            el("td", {}, el("strong", {}, name)),
+            el("td", {}, el("button", {
+              class: "btn sec",
+              onclick: async () => {
+                const r = await api(`/cron/${encodeURIComponent(name)}/fire`, { method: "POST" });
+                msg.textContent = r.enqueued ? `Enqueued ${name}` : `${name} was already enqueued for this second`;
+              },
+            }, "Run now")),
+          ));
+          app.replaceChildren(msg, names.length ? el("table", {},
+            el("thead", {}, el("tr", {}, el("th", {}, "Schedule"), el("th", {}, "Action"))),
+            el("tbody", {}, rows),
+          ) : el("p", { class: "muted" }, "No cron entries registered."));
+        } else if (tab === "users") {
+          const [users, orgs] = await Promise.all([api("/users"), api("/orgs")]);
+          app.replaceChildren(
+            el("h3", {}, `Users (${users.length})`),
+            users.length ? el("table", {},
+              el("thead", {}, el("tr", {}, el("th", {}, "Email"), el("th", {}, "Name"), el("th", {}, "Created"))),
+              el("tbody", {}, users.map((u) => el("tr", {}, el("td", {}, u.email), el("td", {}, u.name || "—"), el("td", {}, u.createdAt)))),
+            ) : el("p", { class: "muted" }, "No users yet."),
+            el("h3", {}, `Organizations (${orgs.length})`),
+            orgs.length ? el("table", {},
+              el("thead", {}, el("tr", {}, el("th", {}, "Name"), el("th", {}, "Slug"), el("th", {}, "Members"), el("th", {}, "Created"))),
+              el("tbody", {}, orgs.map((o) => el("tr", {}, el("td", {}, o.name), el("td", {}, o.slug), el("td", {}, o.memberCount), el("td", {}, o.createdAt)))),
+            ) : el("p", { class: "muted" }, "No organizations yet."),
+          );
+        } else if (tab === "emails") {
+          const emails = await api("/emails");
+          app.replaceChildren(emails.length ? el("table", {},
+            el("thead", {}, el("tr", {}, el("th", {}, "To"), el("th", {}, "Subject & Body"), el("th", {}, "Status"), el("th", {}, "Sent"))),
+            el("tbody", {}, emails.map((m) => el("tr", {},
+              el("td", {}, m.recipient),
+              el("td", {}, el("strong", {}, m.subject), el("pre", {}, m.textBody)),
+              el("td", {}, el("span", { class: "pill" }, m.status)),
+              el("td", {}, m.createdAt),
+            ))),
+          ) : el("p", { class: "muted" }, "No emails captured yet."));
+        } else if (tab === "backups") {
+          const data = await api("/backups");
+          const statusMsg = el("span", { class: "muted" });
+          const bar = el("div", { class: "row" },
+            el("button", {
+              class: "btn",
+              disabled: !data.enabled ? "true" : undefined,
+              onclick: async () => {
+                statusMsg.textContent = "Running backup…";
+                try {
+                  const rec = await api("/backups/run", { method: "POST" });
+                  statusMsg.textContent = `Backed up ${rec.key} (${fmtBytes(rec.sizeBytes)})`;
+                  render();
+                } catch (ex) {
+                  statusMsg.textContent = ex.message;
+                }
+              },
+            }, "Backup now"),
+            !data.enabled && el("span", { class: "muted" }, "Configure App::backups(...) to enable."),
+            statusMsg,
+          );
+          app.replaceChildren(bar, data.history.length ? el("table", {},
+            el("thead", {}, el("tr", {}, el("th", {}, "Key"), el("th", {}, "Size"), el("th", {}, "Status"), el("th", {}, "Time"))),
+            el("tbody", {}, data.history.map((b) => el("tr", {},
+              el("td", {}, b.key, b.error ? el("div", { class: "err" }, b.error) : null),
+              el("td", {}, fmtBytes(b.sizeBytes)),
+              el("td", {}, el("span", { class: `pill ${b.status}` }, b.status)),
+              el("td", {}, b.createdAt),
+            ))),
+          ) : el("p", { class: "muted" }, "No backups recorded yet."));
+        }
+      } catch (ex) {
+        if (ex.status === 401) renderLogin();
+        else app.replaceChildren(el("p", { class: "err" }, ex.message));
+      }
+    }
+
+    function card(label, val, cls = "") {
+      return el("div", { class: "card" },
+        el("div", { class: "label" }, label),
+        el("div", { class: `val ${cls}` }, val),
+      );
+    }
+
+    document.getElementById("refresh-btn").addEventListener("click", render);
+    render();
+  </script>
+</body>
+</html>

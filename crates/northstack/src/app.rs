@@ -27,6 +27,7 @@ use tokio_util::sync::CancellationToken;
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::trace::TraceLayer;
 
+use crate::admin::Admin;
 use crate::auth::Auth;
 use crate::backup::BackupConfig;
 use crate::cron::Cron;
@@ -126,6 +127,7 @@ pub struct App<S> {
     cron: Cron,
     auth: Option<Auth>,
     backups: Option<BackupConfig>,
+    admin: Option<Admin>,
     migrator: Option<&'static Migrator>,
     assets: Option<AssetFn>,
     routes: Option<axum::Router<S>>,
@@ -140,6 +142,7 @@ impl<S: Clone + Send + Sync + 'static> Default for App<S> {
             cron: Cron::new(),
             auth: None,
             backups: None,
+            admin: None,
             migrator: None,
             assets: None,
             routes: None,
@@ -194,6 +197,13 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
         self.backups = Some(cfg);
         self
     }
+    /// Enable the embedded ops/admin dashboard at `/_admin` (jobs, cron, users,
+    /// orgs, captured emails, and backups). Fail-closed by default unless
+    /// `ADMIN_TOKEN`, `Admin::allow(...)`, or `Admin::allow_localhost()` grants access.
+    pub fn admin(mut self, admin: Admin) -> Self {
+        self.admin = Some(admin);
+        self
+    }
     /// App migrations, usually `&MIGRATOR` where
     /// `static MIGRATOR: Migrator = sqlx::migrate!();`.
     pub fn migrations(mut self, migrator: &'static Migrator) -> Self {
@@ -235,6 +245,14 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
         let mut router = self.rpc.clone().into_router(state.clone());
         if let Some(extra) = self.routes.clone() {
             router = router.merge(extra.with_state(state));
+        }
+        if let Some(admin) = self.admin.clone() {
+            router = router.merge(crate::admin::router(
+                pool.clone(),
+                self.cron.clone(),
+                self.backups.clone(),
+                admin,
+            ));
         }
         if let Some(auth) = self.auth.clone() {
             router = router.merge(crate::oauth::router(pool.clone(), auth.clone()));

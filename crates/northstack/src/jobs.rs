@@ -111,7 +111,7 @@ static WAKE: Notify = Notify::const_new();
 /// one per pool), and leave a permit for a loop that is busy claiming right
 /// now. `notify_one` alone could wake a loop on another pool and leave the
 /// right one asleep until its next poll.
-fn wake_workers() {
+pub(crate) fn wake_workers() {
     WAKE.notify_waiters();
     WAKE.notify_one();
 }

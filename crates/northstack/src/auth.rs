@@ -917,7 +917,7 @@ pub(crate) fn request_base_url(headers: &HeaderMap) -> String {
     format!("{scheme}://{host}")
 }
 
-fn request_host(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn request_host(headers: &HeaderMap) -> Option<&str> {
     headers
         .get("x-forwarded-host")
         .or_else(|| headers.get(HOST))
@@ -926,7 +926,7 @@ fn request_host(headers: &HeaderMap) -> Option<&str> {
         .filter(|h| !h.is_empty())
 }
 
-fn is_loopback_host(host: &str) -> bool {
+pub(crate) fn is_loopback_host(host: &str) -> bool {
     let name = if let Some(rest) = host.strip_prefix('[') {
         rest.split(']').next().unwrap_or(host)
     } else {
@@ -935,7 +935,7 @@ fn is_loopback_host(host: &str) -> bool {
     name.eq_ignore_ascii_case("localhost") || name == "127.0.0.1" || name == "::1"
 }
 
-fn origin_allowed(headers: &HeaderMap, trusted: &[String]) -> bool {
+pub(crate) fn origin_allowed(headers: &HeaderMap, trusted: &[String]) -> bool {
     let Some(origin) = headers.get(ORIGIN).and_then(|v| v.to_str().ok()) else {
         return true;
     };

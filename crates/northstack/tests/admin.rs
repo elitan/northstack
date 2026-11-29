@@ -1,0 +1,198 @@
+//! End-to-end tests for the embedded `/_admin` ops UI and API.
+
+use std::time::Duration;
+
+use northstack::testing::{Client, db};
+use northstack::{
+    Admin, App, Auth, AuthSession, BackupConfig, Cron, Email, Job, Jobs, Mailer, Storage,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::migrate::Migrator;
+
+static NONE: Migrator = Migrator::DEFAULT;
+
+#[derive(Serialize, Deserialize)]
+struct DemoJob {
+    n: i32,
+}
+impl Job for DemoJob {
+    const KIND: &'static str = "demo.job";
+    const MAX_ATTEMPTS: i32 = 1;
+}
+
+#[tokio::test]
+async fn admin_is_fail_closed_and_supports_token_and_user_predicate() {
+    let db = db(&NONE).await;
+    let pool = db.pool();
+
+    // Fail-closed with no token / predicate.
+    let closed_router =
+        App::<()>::new()
+            .admin(Admin::default())
+            .router((), pool.clone(), Duration::from_secs(30));
+    let anon = Client::new(closed_router);
+    assert_eq!(anon.get("/_admin").await.0, 200);
+    assert_eq!(anon.get("/_admin/api/overview").await.0, 401);
+
+    // Token auth (cookie login + Bearer) and AuthUser predicate.
+    let app = App::<()>::new().auth(Auth::new().organizations()).admin(
+        Admin::default()
+            .token("super-secret")
+            .allow(|u| u.email == "boss@example.com"),
+    );
+    let router = app.router((), pool.clone(), Duration::from_secs(30));
+
+    // Wrong token fails.
+    let c = Client::new(router.clone());
+    assert_eq!(
+        c.post_raw("/_admin/api/login", br#"{"token":"nope"}"#.to_vec())
+            .await
+            .0,
+        401
+    );
+    assert_eq!(c.get("/_admin/api/overview").await.0, 401);
+
+    // Cookie login succeeds.
+    assert_eq!(
+        c.post_raw("/_admin/api/login", br#"{"token":"super-secret"}"#.to_vec())
+            .await
+            .0,
+        200
+    );
+    assert_eq!(c.get("/_admin/api/overview").await.0, 200);
+
+    // Bearer header succeeds on a fresh client.
+    let bearer = Client::new(router.clone()).with_header("authorization", "Bearer super-secret");
+    assert_eq!(bearer.get("/_admin/api/overview").await.0, 200);
+
+    // Non-admin user is rejected; boss@example.com is authorized.
+    let regular = Client::new(router.clone());
+    let _: AuthSession = regular
+        .call(
+            "auth.signup",
+            &json!({ "email": "user@example.com", "password": "password123" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(regular.get("/_admin/api/overview").await.0, 401);
+
+    let boss = Client::new(router);
+    let _: AuthSession = boss
+        .call(
+            "auth.signup",
+            &json!({ "email": "boss@example.com", "password": "password123" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(boss.get("/_admin/api/overview").await.0, 200);
+}
+
+#[tokio::test]
+async fn admin_manages_jobs_cron_users_orgs_emails_and_backups() {
+    let db = db(&NONE).await;
+    let pool = db.pool();
+    let dir = std::env::temp_dir().join(format!(
+        "northstack-admin-backup-{}",
+        northstack::uuid::Uuid::new_v4()
+    ));
+
+    let app = App::<()>::new()
+        .auth(Auth::new().organizations())
+        .mailer(Mailer::capture("ops@example.com"))
+        .backups(BackupConfig::new(Storage::local(&dir)).no_schedule())
+        .jobs(Jobs::new().register(|_s: (), j: DemoJob| async move {
+            if j.n < 0 {
+                anyhow::bail!("negative not allowed")
+            }
+            Ok(())
+        }))
+        .cron(Cron::new().add("demo.tick", "0 0 * * * *", |_| DemoJob { n: 1 }))
+        .admin(Admin::default().token("tok"));
+    let router = app.router((), pool.clone(), Duration::from_secs(30));
+
+    let admin = Client::new(router.clone()).with_header("authorization", "Bearer tok");
+    let user = Client::new(router);
+
+    // Create a user, an org, a captured email, and a dead job.
+    let _: AuthSession = user
+        .call(
+            "auth.signup",
+            &json!({ "email": "alice@example.com", "password": "password123", "name": "Alice" }),
+        )
+        .await
+        .unwrap();
+    let _: northstack::AuthOrg = user
+        .call("orgs.create", &json!({ "name": "Acme" }))
+        .await
+        .unwrap();
+    northstack::mail::enqueue(&pool, Email::new("alice@example.com", "Hi", "body"))
+        .await
+        .unwrap();
+    let dead_id = northstack::enqueue(&pool, &DemoJob { n: -1 })
+        .await
+        .unwrap();
+    assert_eq!(app.jobs_ref().run_pending(&pool, ()).await.unwrap(), 2);
+
+    // Overview reflects counts.
+    let (status, body) = admin.get("/_admin/api/overview").await;
+    assert_eq!(status, 200);
+    let ov: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(ov["jobCounts"]["dead"], 1);
+    assert_eq!(ov["usersCount"], 1);
+    assert_eq!(ov["orgsCount"], 1);
+    assert_eq!(ov["emailsCount"], 1);
+    assert_eq!(ov["backupsEnabled"], true);
+
+    // Users endpoint never leaks password_hash.
+    let (status, body) = admin.get("/_admin/api/users").await;
+    assert_eq!(status, 200);
+    let raw = String::from_utf8(body).unwrap();
+    assert!(raw.contains("alice@example.com"));
+    assert!(!raw.contains("passwordHash") && !raw.contains("argon2"));
+
+    // Orgs and captured mailbox list cleanly.
+    let (status, body) = admin.get("/_admin/api/orgs").await;
+    assert_eq!(status, 200);
+    let orgs: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(orgs[0]["slug"], "acme");
+    assert_eq!(orgs[0]["memberCount"], 1);
+
+    let (status, body) = admin.get("/_admin/api/emails").await;
+    assert_eq!(status, 200);
+    let emails: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(emails[0]["subject"], "Hi");
+
+    // Retry dead job resets it to queued.
+    let (status, _) = admin
+        .post_raw(&format!("/_admin/api/jobs/{dead_id}/retry"), vec![])
+        .await;
+    assert_eq!(status, 200);
+    let (status, body) = admin.get("/_admin/api/jobs?status=queued").await;
+    assert_eq!(status, 200);
+    let queued: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(queued.as_array().unwrap().len(), 1);
+    assert_eq!(queued[0]["id"], dead_id);
+
+    // Fire cron entry immediately.
+    let (status, body) = admin
+        .post_raw("/_admin/api/cron/demo.tick/fire", vec![])
+        .await;
+    assert_eq!(status, 200);
+    let fired: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(fired["enqueued"], true);
+
+    // Run backup on demand.
+    let (status, body) = admin.post_raw("/_admin/api/backups/run", vec![]).await;
+    assert_eq!(status, 200);
+    let rec: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(rec["status"], "ok");
+    assert!(rec["sizeBytes"].as_i64().unwrap() > 0);
+
+    let (status, body) = admin.get("/_admin/api/backups").await;
+    assert_eq!(status, 200);
+    let backups: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(backups["history"].as_array().unwrap().len(), 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
