@@ -273,6 +273,7 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
                 pool.clone(),
                 self.cron.clone(),
                 self.backups.clone(),
+                self.auth.clone(),
                 admin,
             ));
         }

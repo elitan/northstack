@@ -29,12 +29,13 @@ use sqlx::SqlitePool;
 use uuid::Uuid;
 
 use crate::auth::{
-    AuthUser, extract_cookie, is_loopback_host, origin_allowed, request_host, sha256,
-    should_set_secure,
+    Auth, AuthUser, create_session, extract_cookie, is_loopback_host, normalize_email,
+    origin_allowed, request_host, sha256, should_set_secure,
 };
 use crate::backup::{BackupConfig, BackupRecord};
 use crate::cron::{Cron, CronEntryInfo};
 use crate::error::RpcError;
+use crate::orgs::OrgRole;
 
 const ADMIN_HTML: &str = include_str!("admin.html");
 const ADMIN_COOKIE: &str = "ns_admin";
@@ -119,6 +120,7 @@ struct AdminState {
     pool: SqlitePool,
     cron: Cron,
     backups: Option<BackupConfig>,
+    auth: Option<Auth>,
     config: Admin,
     started_at: std::time::Instant,
 }
@@ -127,12 +129,14 @@ pub(crate) fn router(
     pool: SqlitePool,
     cron: Cron,
     backups: Option<BackupConfig>,
+    auth: Option<Auth>,
     config: Admin,
 ) -> axum::Router {
     let state = AdminState {
         pool,
         cron,
         backups,
+        auth,
         config,
         started_at: std::time::Instant::now(),
     };
@@ -165,10 +169,51 @@ pub(crate) fn router(
             axum::routing::post(fire_cron),
         )
         .route("/_admin/api/users", axum::routing::get(list_users))
+        .route("/_admin/api/users/{id}", axum::routing::get(get_user))
+        .route(
+            "/_admin/api/users/{id}/update",
+            axum::routing::post(update_user),
+        )
+        .route(
+            "/_admin/api/users/{id}/block",
+            axum::routing::post(block_user),
+        )
+        .route(
+            "/_admin/api/users/{id}/unblock",
+            axum::routing::post(unblock_user),
+        )
+        .route(
+            "/_admin/api/users/{id}/revoke-sessions",
+            axum::routing::post(revoke_user_sessions),
+        )
+        .route(
+            "/_admin/api/users/{id}/impersonate",
+            axum::routing::post(impersonate_user),
+        )
+        .route(
+            "/_admin/api/users/{id}/delete",
+            axum::routing::post(delete_user),
+        )
         .route("/_admin/api/orgs", axum::routing::get(list_orgs))
         .route(
+            "/_admin/api/orgs/{id}/update",
+            axum::routing::post(update_org),
+        )
+        .route(
+            "/_admin/api/orgs/{id}/delete",
+            axum::routing::post(delete_org),
+        )
+        .route(
             "/_admin/api/orgs/{id}/members",
-            axum::routing::get(list_org_members),
+            axum::routing::get(list_org_members).post(add_org_member),
+        )
+        .route(
+            "/_admin/api/orgs/{id}/members/{user_id}/role",
+            axum::routing::post(update_org_member_role),
+        )
+        .route(
+            "/_admin/api/orgs/{id}/members/{user_id}/remove",
+            axum::routing::post(remove_org_member),
         )
         .route("/_admin/api/files", axum::routing::get(list_files))
         .route("/_admin/api/emails", axum::routing::get(list_emails))
@@ -502,21 +547,305 @@ async fn fire_cron(
     Ok(Json(serde_json::json!({ "enqueued": enqueued })))
 }
 
+#[derive(Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+struct AdminUserRow {
+    id: Uuid,
+    email: String,
+    name: String,
+    blocked_at: Option<DateTime<Utc>>,
+    blocked_reason: Option<String>,
+    session_count: i64,
+    org_count: i64,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+struct AdminUserOrgRow {
+    org_id: Uuid,
+    org_name: String,
+    org_slug: String,
+    role: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AdminUserDetail {
+    user: AdminUserRow,
+    files_count: i64,
+    orgs: Vec<AdminUserOrgRow>,
+    oauth_providers: Vec<String>,
+    can_impersonate: bool,
+}
+
+async fn fetch_admin_user(pool: &SqlitePool, id: Uuid) -> sqlx::Result<Option<AdminUserRow>> {
+    sqlx::query_as(
+        "SELECT u.id, u.email, u.name, u.blocked_at, u.blocked_reason,
+                (SELECT count(*) FROM northstack_sessions s
+                 WHERE s.user_id = u.id
+                   AND s.expires_at > strftime('%Y-%m-%dT%H:%M:%f+00:00')) AS session_count,
+                (SELECT count(*) FROM northstack_org_members m WHERE m.user_id = u.id) AS org_count,
+                u.created_at
+         FROM northstack_users u
+         WHERE u.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+}
+
 async fn list_users(
     State(st): State<AdminState>,
     headers: HeaderMap,
     extensions: axum::http::Extensions,
-) -> Result<Json<Vec<AuthUser>>, RpcError> {
+) -> Result<Json<Vec<AdminUserRow>>, RpcError> {
     check_auth(&st, &headers, &extensions, false)?;
-    let users: Vec<AuthUser> = sqlx::query_as(
-        "SELECT id, email, name, created_at
-         FROM northstack_users
-         ORDER BY created_at DESC
+    let users: Vec<AdminUserRow> = sqlx::query_as(
+        "SELECT u.id, u.email, u.name, u.blocked_at, u.blocked_reason,
+                (SELECT count(*) FROM northstack_sessions s
+                 WHERE s.user_id = u.id
+                   AND s.expires_at > strftime('%Y-%m-%dT%H:%M:%f+00:00')) AS session_count,
+                (SELECT count(*) FROM northstack_org_members m WHERE m.user_id = u.id) AS org_count,
+                u.created_at
+         FROM northstack_users u
+         ORDER BY u.created_at DESC
          LIMIT 200",
     )
     .fetch_all(&st.pool)
     .await?;
     Ok(Json(users))
+}
+
+async fn get_user(
+    State(st): State<AdminState>,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    Path(id): Path<Uuid>,
+) -> Result<Json<AdminUserDetail>, RpcError> {
+    check_auth(&st, &headers, &extensions, false)?;
+    let user = fetch_admin_user(&st.pool, id)
+        .await?
+        .ok_or_else(|| RpcError::not_found("user not found"))?;
+    let files_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM northstack_files WHERE uploaded_by = $1")
+            .bind(id)
+            .fetch_one(&st.pool)
+            .await?;
+    let orgs: Vec<AdminUserOrgRow> = sqlx::query_as(
+        "SELECT o.id AS org_id, o.name AS org_name, o.slug AS org_slug, m.role
+         FROM northstack_org_members m
+         JOIN northstack_orgs o ON o.id = m.org_id
+         WHERE m.user_id = $1
+         ORDER BY o.name ASC",
+    )
+    .bind(id)
+    .fetch_all(&st.pool)
+    .await?;
+    let oauth_providers: Vec<String> = sqlx::query_scalar(
+        "SELECT provider FROM northstack_accounts WHERE user_id = $1 ORDER BY provider ASC",
+    )
+    .bind(id)
+    .fetch_all(&st.pool)
+    .await?;
+    let can_impersonate = st.auth.is_some() && user.blocked_at.is_none();
+    Ok(Json(AdminUserDetail {
+        user,
+        files_count,
+        orgs,
+        oauth_providers,
+        can_impersonate,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UpdateUserInput {
+    email: String,
+    name: String,
+}
+
+async fn update_user(
+    State(st): State<AdminState>,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    Path(id): Path<Uuid>,
+    Json(input): Json<UpdateUserInput>,
+) -> Result<Json<AdminUserRow>, RpcError> {
+    check_auth(&st, &headers, &extensions, true)?;
+    let email = normalize_email(&input.email)?;
+    let name = input.name.trim().to_string();
+    if name.len() > 200 {
+        return Err(RpcError::bad_request("name is too long"));
+    }
+    let res = sqlx::query("UPDATE northstack_users SET email = $2, name = $3 WHERE id = $1")
+        .bind(id)
+        .bind(&email)
+        .bind(&name)
+        .execute(&st.pool)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(RpcError::not_found("user not found"));
+    }
+    let user = fetch_admin_user(&st.pool, id)
+        .await?
+        .ok_or_else(|| RpcError::not_found("user not found"))?;
+    Ok(Json(user))
+}
+
+#[derive(Deserialize, Default)]
+struct BlockUserInput {
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+async fn block_user(
+    State(st): State<AdminState>,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    Path(id): Path<Uuid>,
+    body: Option<Json<BlockUserInput>>,
+) -> Result<Json<AdminUserRow>, RpcError> {
+    check_auth(&st, &headers, &extensions, true)?;
+    let reason = body
+        .and_then(|Json(b)| b.reason)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let mut tx = crate::db::begin(&st.pool).await?;
+    let res = sqlx::query(
+        "UPDATE northstack_users
+         SET blocked_at = strftime('%Y-%m-%dT%H:%M:%f+00:00'),
+             blocked_reason = $2
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(&reason)
+    .execute(&mut *tx)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(RpcError::not_found("user not found"));
+    }
+    sqlx::query("DELETE FROM northstack_sessions WHERE user_id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let user = fetch_admin_user(&st.pool, id)
+        .await?
+        .ok_or_else(|| RpcError::not_found("user not found"))?;
+    Ok(Json(user))
+}
+
+async fn unblock_user(
+    State(st): State<AdminState>,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    Path(id): Path<Uuid>,
+) -> Result<Json<AdminUserRow>, RpcError> {
+    check_auth(&st, &headers, &extensions, true)?;
+    let res = sqlx::query(
+        "UPDATE northstack_users SET blocked_at = NULL, blocked_reason = NULL WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&st.pool)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(RpcError::not_found("user not found"));
+    }
+    let user = fetch_admin_user(&st.pool, id)
+        .await?
+        .ok_or_else(|| RpcError::not_found("user not found"))?;
+    Ok(Json(user))
+}
+
+async fn revoke_user_sessions(
+    State(st): State<AdminState>,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, RpcError> {
+    check_auth(&st, &headers, &extensions, true)?;
+    let res = sqlx::query("DELETE FROM northstack_sessions WHERE user_id = $1")
+        .bind(id)
+        .execute(&st.pool)
+        .await?;
+    Ok(Json(serde_json::json!({ "revoked": res.rows_affected() })))
+}
+
+async fn impersonate_user(
+    State(st): State<AdminState>,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    Path(id): Path<Uuid>,
+) -> Response {
+    if let Err(e) = check_auth(&st, &headers, &extensions, true) {
+        return e.into_response();
+    }
+    let Some(auth) = st.auth.as_ref() else {
+        return RpcError::bad_request("App::auth is not enabled").into_response();
+    };
+    let user = match fetch_admin_user(&st.pool, id).await {
+        Ok(Some(u)) => u,
+        Ok(None) => return RpcError::not_found("user not found").into_response(),
+        Err(e) => return RpcError::internal(e).into_response(),
+    };
+    if user.blocked_at.is_some() {
+        return RpcError::forbidden("cannot impersonate a blocked user").into_response();
+    }
+    let active_org_id = if auth.organizations_enabled() {
+        match crate::orgs::first_org_for_user(&st.pool, user.id).await {
+            Ok(o) => o.map(|x| x.id),
+            Err(e) => return RpcError::internal(e).into_response(),
+        }
+    } else {
+        None
+    };
+    let ttl = std::time::Duration::from_secs(3600);
+    let token = match create_session(&st.pool, user.id, active_org_id, ttl).await {
+        Ok(t) => t,
+        Err(e) => return RpcError::internal(e).into_response(),
+    };
+    let secure = if should_set_secure(&headers, None) {
+        "; Secure"
+    } else {
+        ""
+    };
+    let cookie = format!(
+        "{}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}{secure}",
+        auth.cookie_name(),
+        ttl.as_secs()
+    );
+    let mut res = (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "userId": user.id,
+            "email": user.email,
+            "redirectUrl": "/",
+            "expiresInSecs": ttl.as_secs()
+        })),
+    )
+        .into_response();
+    if let Ok(hv) = HeaderValue::from_str(&cookie) {
+        res.headers_mut().append(SET_COOKIE, hv);
+    }
+    res
+}
+
+async fn delete_user(
+    State(st): State<AdminState>,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, RpcError> {
+    check_auth(&st, &headers, &extensions, true)?;
+    let res = sqlx::query("DELETE FROM northstack_users WHERE id = $1")
+        .bind(id)
+        .execute(&st.pool)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(RpcError::not_found("user not found"));
+    }
+    Ok(Json(serde_json::json!({ "deleted": true })))
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -527,6 +856,19 @@ struct AdminOrgRow {
     slug: String,
     member_count: i64,
     created_at: DateTime<Utc>,
+}
+
+async fn fetch_admin_org(pool: &SqlitePool, id: Uuid) -> sqlx::Result<Option<AdminOrgRow>> {
+    sqlx::query_as(
+        "SELECT o.id, o.name, o.slug,
+                (SELECT count(*) FROM northstack_org_members m WHERE m.org_id = o.id) AS member_count,
+                o.created_at
+         FROM northstack_orgs o
+         WHERE o.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
 }
 
 async fn list_orgs(
@@ -546,6 +888,64 @@ async fn list_orgs(
     .fetch_all(&st.pool)
     .await?;
     Ok(Json(orgs))
+}
+
+#[derive(Deserialize)]
+struct UpdateOrgInput {
+    name: String,
+    slug: String,
+}
+
+async fn update_org(
+    State(st): State<AdminState>,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    Path(id): Path<Uuid>,
+    Json(input): Json<UpdateOrgInput>,
+) -> Result<Json<AdminOrgRow>, RpcError> {
+    check_auth(&st, &headers, &extensions, true)?;
+    let name = input.name.trim().to_string();
+    if name.is_empty() || name.len() > 120 {
+        return Err(RpcError::bad_request(
+            "organization name must be 1..=120 chars",
+        ));
+    }
+    let slug = sanitize_slug(&input.slug);
+    if slug.is_empty() || slug.len() > 80 {
+        return Err(RpcError::bad_request(
+            "slug must contain alphanumeric characters",
+        ));
+    }
+    let res = sqlx::query("UPDATE northstack_orgs SET name = $2, slug = $3 WHERE id = $1")
+        .bind(id)
+        .bind(&name)
+        .bind(&slug)
+        .execute(&st.pool)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(RpcError::not_found("organization not found"));
+    }
+    let org = fetch_admin_org(&st.pool, id)
+        .await?
+        .ok_or_else(|| RpcError::not_found("organization not found"))?;
+    Ok(Json(org))
+}
+
+async fn delete_org(
+    State(st): State<AdminState>,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, RpcError> {
+    check_auth(&st, &headers, &extensions, true)?;
+    let res = sqlx::query("DELETE FROM northstack_orgs WHERE id = $1")
+        .bind(id)
+        .execute(&st.pool)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(RpcError::not_found("organization not found"));
+    }
+    Ok(Json(serde_json::json!({ "deleted": true })))
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -576,6 +976,119 @@ async fn list_org_members(
     .fetch_all(&st.pool)
     .await?;
     Ok(Json(members))
+}
+
+#[derive(Deserialize)]
+struct AddOrgMemberInput {
+    email: String,
+    #[serde(default = "default_member_role")]
+    role: OrgRole,
+}
+
+fn default_member_role() -> OrgRole {
+    OrgRole::Member
+}
+
+async fn add_org_member(
+    State(st): State<AdminState>,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    Path(org_id): Path<Uuid>,
+    Json(input): Json<AddOrgMemberInput>,
+) -> Result<Json<AdminOrgMemberRow>, RpcError> {
+    check_auth(&st, &headers, &extensions, true)?;
+    let email = normalize_email(&input.email)?;
+    let user_id: Uuid = sqlx::query_scalar("SELECT id FROM northstack_users WHERE email = $1")
+        .bind(&email)
+        .fetch_optional(&st.pool)
+        .await?
+        .ok_or_else(|| RpcError::not_found("no user with that email"))?;
+    sqlx::query("INSERT INTO northstack_org_members (org_id, user_id, role) VALUES ($1, $2, $3)")
+        .bind(org_id)
+        .bind(user_id)
+        .bind(input.role)
+        .execute(&st.pool)
+        .await?;
+    let row: AdminOrgMemberRow = sqlx::query_as(
+        "SELECT u.id AS user_id, u.email, u.name, m.role, m.created_at
+         FROM northstack_org_members m
+         JOIN northstack_users u ON u.id = m.user_id
+         WHERE m.org_id = $1 AND m.user_id = $2",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .fetch_one(&st.pool)
+    .await?;
+    Ok(Json(row))
+}
+
+#[derive(Deserialize)]
+struct UpdateRoleInput {
+    role: OrgRole,
+}
+
+async fn update_org_member_role(
+    State(st): State<AdminState>,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    Path((org_id, user_id)): Path<(Uuid, Uuid)>,
+    Json(input): Json<UpdateRoleInput>,
+) -> Result<Json<serde_json::Value>, RpcError> {
+    check_auth(&st, &headers, &extensions, true)?;
+    let res = sqlx::query(
+        "UPDATE northstack_org_members SET role = $3 WHERE org_id = $1 AND user_id = $2",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .bind(input.role)
+    .execute(&st.pool)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(RpcError::not_found("membership not found"));
+    }
+    Ok(Json(serde_json::json!({ "role": input.role })))
+}
+
+async fn remove_org_member(
+    State(st): State<AdminState>,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    Path((org_id, user_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<serde_json::Value>, RpcError> {
+    check_auth(&st, &headers, &extensions, true)?;
+    let mut tx = crate::db::begin(&st.pool).await?;
+    let res = sqlx::query("DELETE FROM northstack_org_members WHERE org_id = $1 AND user_id = $2")
+        .bind(org_id)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(RpcError::not_found("membership not found"));
+    }
+    sqlx::query(
+        "UPDATE northstack_sessions SET active_org_id = NULL WHERE user_id = $1 AND active_org_id = $2",
+    )
+    .bind(user_id)
+    .bind(org_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(serde_json::json!({ "removed": true })))
+}
+
+fn sanitize_slug(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = true;
+    for c in raw.trim().to_ascii_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+            prev_dash = false;
+        } else if !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    out.trim_end_matches('-').to_string()
 }
 
 #[derive(Serialize, sqlx::FromRow)]

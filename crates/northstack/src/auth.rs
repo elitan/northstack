@@ -401,7 +401,7 @@ async fn login<S>(ctx: Ctx<S>, input: LoginInput) -> RpcResult<AuthSession> {
     );
 
     let row: Option<UserRow> = sqlx::query_as(
-        "SELECT id, email, name, password_hash, created_at
+        "SELECT id, email, name, password_hash, blocked_at, created_at
          FROM northstack_users
          WHERE email = $1",
     )
@@ -409,7 +409,7 @@ async fn login<S>(ctx: Ctx<S>, input: LoginInput) -> RpcResult<AuthSession> {
     .fetch_optional(&ac.pool)
     .await?;
 
-    let (user, hash) = match row {
+    let (user, blocked, hash) = match row {
         Some(r) => (
             Some(AuthUser {
                 id: r.id,
@@ -417,15 +417,19 @@ async fn login<S>(ctx: Ctx<S>, input: LoginInput) -> RpcResult<AuthSession> {
                 name: r.name,
                 created_at: r.created_at,
             }),
+            r.blocked_at.is_some(),
             r.password_hash,
         ),
-        None => (None, dummy_password_hash().to_string()),
+        None => (None, false, dummy_password_hash().to_string()),
     };
 
     let valid = verify_password(input.password, hash).await?;
     let Some(user) = user.filter(|_| valid) else {
         return Err(RpcError::unauthorized("invalid email or password"));
     };
+    if blocked {
+        return Err(RpcError::forbidden("account is blocked"));
+    }
 
     // Rotate any existing session on login.
     if let Some(old_hash) = &ac.session_token_hash {
@@ -532,6 +536,16 @@ async fn reset_password<S>(ctx: Ctx<S>, input: ResetPasswordInput) -> RpcResult<
         return Err(RpcError::not_found("reset token not found or expired"));
     };
 
+    let is_blocked: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT blocked_at FROM northstack_users WHERE id = $1")
+            .bind(user_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
+    if is_blocked.is_some() {
+        return Err(RpcError::forbidden("account is blocked"));
+    }
+
     let user: AuthUser = sqlx::query_as(
         "UPDATE northstack_users SET password_hash = $2 WHERE id = $1
          RETURNING id, email, name, created_at",
@@ -614,6 +628,7 @@ struct UserRow {
     email: String,
     name: String,
     password_hash: String,
+    blocked_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
 }
 
@@ -652,6 +667,7 @@ async fn lookup_session(
              FROM northstack_sessions s
              JOIN northstack_users u ON u.id = s.user_id
              WHERE s.token_hash = $1
+               AND u.blocked_at IS NULL
                AND s.expires_at > strftime('%Y-%m-%dT%H:%M:%f+00:00')",
         )
         .bind(token_hash)
@@ -669,6 +685,7 @@ async fn lookup_session(
          LEFT JOIN northstack_orgs o
            ON o.id = m.org_id
          WHERE s.token_hash = $1
+           AND u.blocked_at IS NULL
            AND s.expires_at > strftime('%Y-%m-%dT%H:%M:%f+00:00')",
     )
     .bind(token_hash)

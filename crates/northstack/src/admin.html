@@ -1276,6 +1276,72 @@
 
     .text-input:focus { border-color: var(--rust); }
 
+    .drawer-section {
+      border: 1px solid var(--border);
+      background: var(--surface);
+    }
+
+    .drawer-section-head {
+      height: 28px;
+      padding: 0 10px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--fg-muted);
+    }
+
+    .drawer-section-body {
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .input-sm, .select-sm {
+      height: 27px;
+      padding: 0 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg);
+      color: var(--fg);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      outline: none;
+    }
+
+    .input-sm:focus, .select-sm:focus { border-color: var(--rust); }
+
+    .action-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .impersonate-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      border: 1px solid var(--rust-border);
+      border-left: 2px solid var(--rust);
+      background: var(--rust-soft);
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+
     @media (max-width: 980px) {
       .telemetry-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .metric-cell:nth-child(2) { border-right: 0; }
@@ -1780,6 +1846,31 @@
       renderOverlays();
     }
 
+    async function openUserDrawer(userId) {
+      openDrawer("user", { loading: true, userId });
+      try {
+        const detail = await api(`/users/${encodeURIComponent(userId)}`);
+        if (state.drawer?.type === "user") {
+          openDrawer("user", { detail, confirmDelete: false, impersonated: false });
+        }
+      } catch (ex) {
+        toast(ex.message, "danger");
+        closeOverlays();
+      }
+    }
+
+    async function openOrgDrawer(org) {
+      openDrawer("org", { org, members: null, confirmDelete: false });
+      try {
+        const members = await api(`/orgs/${encodeURIComponent(org.id)}/members`);
+        if (state.drawer?.type === "org" && state.drawer.data.org.id === org.id) {
+          openDrawer("org", { org, members, confirmDelete: false });
+        }
+      } catch (ex) {
+        toast(ex.message, "danger");
+      }
+    }
+
     function openCmd() {
       state.cmdOpen = true;
       state.cmdQuery = "";
@@ -1872,36 +1963,354 @@
               },
             }, icon("trash"), "delete"),
           ];
+        } else if (type === "user") {
+          if (data.loading) {
+            headTitle = shortId(data.userId);
+            headSub = "user::loading";
+            bodyNodes = [el("p", { class: "muted mono" }, "loading user…")];
+          } else {
+            const { detail, confirmDelete, impersonated } = data;
+            const u = detail.user;
+            const blocked = Boolean(u.blockedAt);
+            headTitle = u.name || u.email;
+            headSub = `user::${shortId(u.id)}`;
+
+            const nameInp = el("input", { class: "input-sm", style: "width:100%", value: u.name || "", placeholder: "display name" });
+            const emailInp = el("input", { class: "input-sm", style: "width:100%", value: u.email, placeholder: "email@example.com" });
+            const blockReasonInp = el("input", { class: "input-sm", style: "flex:1;min-width:140px", placeholder: "reason (optional)" });
+
+            bodyNodes = [
+              el("div", { style: "display:flex;align-items:center;gap:6px;flex-wrap:wrap" },
+                tag(blocked ? "dead" : "ok", blocked ? "blocked" : "active"),
+                copyChip(u.id, shortId(u.id)),
+                copyChip(u.email, u.email),
+              ),
+              blocked ? el("div", { class: "rustc-err" },
+                el("div", { class: "rustc-err-head" }, `error[blocked]: suspended ${fmtRel(u.blockedAt)}`),
+                el("div", { class: "rustc-err-body" }, u.blockedReason || "No reason recorded. All active sessions were revoked."),
+              ) : null,
+              impersonated ? el("div", { class: "impersonate-banner" },
+                el("span", {}, `session active as ${u.email} (1h)`),
+                el("a", { class: "btn btn-primary btn-sm", href: "/", target: "_blank", rel: "noopener" }, "open / ↗"),
+              ) : null,
+              el("div", { class: "kv-grid" },
+                kv("sessions", String(u.sessionCount)),
+                kv("files", String(detail.filesCount)),
+                kv("auth", detail.oauthProviders.length ? detail.oauthProviders.join(", ") : "password"),
+                kv("joined", fmtRel(u.createdAt), fmtExact(u.createdAt)),
+              ),
+              el("form", {
+                class: "drawer-section",
+                onsubmit: async (e) => {
+                  e.preventDefault();
+                  try {
+                    await api(`/users/${encodeURIComponent(u.id)}/update`, {
+                      method: "POST",
+                      body: { name: nameInp.value, email: emailInp.value },
+                    });
+                    toast("user updated");
+                    await Promise.all([openUserDrawer(u.id), loadCurrent()]);
+                  } catch (ex) {
+                    toast(ex.message, "danger");
+                  }
+                },
+              },
+                el("div", { class: "drawer-section-head" }, el("span", {}, "profile::edit")),
+                el("div", { class: "drawer-section-body" },
+                  el("div", { class: "form-grid" },
+                    el("div", {}, el("label", { class: "field-label" }, "name"), nameInp),
+                    el("div", {}, el("label", { class: "field-label" }, "email"), emailInp),
+                  ),
+                  el("div", { class: "action-row" },
+                    el("button", { class: "btn btn-primary btn-sm", type: "submit" }, "save changes"),
+                  ),
+                ),
+              ),
+              el("div", { class: "drawer-section" },
+                el("div", { class: "drawer-section-head" }, el("span", {}, `orgs [${detail.orgs.length}]`)),
+                detail.orgs.length === 0
+                  ? el("div", { class: "drawer-section-body" }, el("span", { class: "muted mono", style: "font-size:11px" }, "no organization memberships"))
+                  : detail.orgs.map((o) => el("div", {
+                      class: "list-row",
+                      onclick: () => openOrgDrawer({ id: o.orgId, name: o.orgName, slug: o.orgSlug, memberCount: 0, createdAt: u.createdAt }),
+                    },
+                      el("div", { class: "avatar" }, initials(o.orgName)),
+                      el("div", { style: "min-width:0;flex:1" },
+                        el("div", { style: "font-weight:540", class: "truncate" }, o.orgName),
+                        el("div", { class: "muted mono", style: "font-size:10.5px" }, `/${o.orgSlug}`),
+                      ),
+                      tag(o.role),
+                    )),
+              ),
+              el("div", { class: "drawer-section" },
+                el("div", { class: "drawer-section-head" }, el("span", {}, "ops::actions")),
+                el("div", { class: "drawer-section-body" },
+                  el("div", { class: "action-row" },
+                    el("button", {
+                      class: "btn btn-secondary btn-sm",
+                      type: "button",
+                      disabled: !detail.canImpersonate,
+                      title: detail.canImpersonate ? "Set a 1-hour session cookie as this user" : "Unavailable (auth disabled or user blocked)",
+                      onclick: async () => {
+                        try {
+                          await api(`/users/${encodeURIComponent(u.id)}/impersonate`, { method: "POST" });
+                          toast(`impersonating ${u.email} (1h)`);
+                          const fresh = await api(`/users/${encodeURIComponent(u.id)}`);
+                          openDrawer("user", { detail: fresh, confirmDelete: false, impersonated: true });
+                          loadCurrent();
+                        } catch (ex) {
+                          toast(ex.message, "danger");
+                        }
+                      },
+                    }, "impersonate (1h)"),
+                    el("button", {
+                      class: "btn btn-secondary btn-sm",
+                      type: "button",
+                      disabled: u.sessionCount === 0,
+                      onclick: async () => {
+                        try {
+                          const r = await api(`/users/${encodeURIComponent(u.id)}/revoke-sessions`, { method: "POST" });
+                          toast(`revoked ${r.revoked} session${r.revoked === 1 ? "" : "s"}`, "warn");
+                          await Promise.all([openUserDrawer(u.id), loadCurrent()]);
+                        } catch (ex) {
+                          toast(ex.message, "danger");
+                        }
+                      },
+                    }, `revoke sessions (${u.sessionCount})`),
+                  ),
+                  blocked
+                    ? el("div", { class: "action-row" },
+                        el("button", {
+                          class: "btn btn-primary btn-sm",
+                          type: "button",
+                          onclick: async () => {
+                            try {
+                              await api(`/users/${encodeURIComponent(u.id)}/unblock`, { method: "POST" });
+                              toast(`unblocked ${u.email}`);
+                              await Promise.all([openUserDrawer(u.id), loadCurrent()]);
+                            } catch (ex) {
+                              toast(ex.message, "danger");
+                            }
+                          },
+                        }, "unblock account"),
+                      )
+                    : el("div", { class: "action-row" },
+                        blockReasonInp,
+                        el("button", {
+                          class: "btn btn-danger btn-sm",
+                          type: "button",
+                          onclick: async () => {
+                            try {
+                              await api(`/users/${encodeURIComponent(u.id)}/block`, {
+                                method: "POST",
+                                body: { reason: blockReasonInp.value },
+                              });
+                              toast(`blocked ${u.email}`, "warn");
+                              await Promise.all([openUserDrawer(u.id), loadCurrent()]);
+                            } catch (ex) {
+                              toast(ex.message, "danger");
+                            }
+                          },
+                        }, "block user"),
+                      ),
+                ),
+              ),
+            ];
+
+            footNodes = confirmDelete
+              ? [
+                  el("span", { class: "danger-text mono", style: "font-size:11px" }, "permanently delete user?"),
+                  el("button", {
+                    class: "btn btn-danger btn-sm",
+                    type: "button",
+                    style: "margin-left:auto",
+                    onclick: async () => {
+                      try {
+                        await api(`/users/${encodeURIComponent(u.id)}/delete`, { method: "POST" });
+                        toast(`deleted ${u.email}`, "warn");
+                        closeOverlays();
+                        loadCurrent();
+                      } catch (ex) {
+                        toast(ex.message, "danger");
+                      }
+                    },
+                  }, "confirm delete"),
+                  el("button", {
+                    class: "btn btn-secondary btn-sm",
+                    type: "button",
+                    onclick: () => openDrawer("user", { ...data, confirmDelete: false }),
+                  }, "cancel"),
+                ]
+              : [
+                  el("button", { class: "btn btn-secondary", type: "button", onclick: () => copyText(u.id, "copied uuid") }, icon("copy"), "copy id"),
+                  el("button", {
+                    class: "btn btn-danger",
+                    type: "button",
+                    style: "margin-left:auto",
+                    onclick: () => openDrawer("user", { ...data, confirmDelete: true }),
+                  }, icon("trash"), "delete user"),
+                ];
+          }
         } else if (type === "org") {
-          const { org, members } = data;
+          const { org, members, confirmDelete } = data;
           headTitle = org.name;
           headSub = `org::/${org.slug}`;
+
+          const orgNameInp = el("input", { class: "input-sm", style: "width:100%", value: org.name, placeholder: "organization name" });
+          const orgSlugInp = el("input", { class: "input-sm", style: "width:100%", value: org.slug, placeholder: "slug" });
+          const addEmailInp = el("input", { class: "input-sm", style: "flex:1;min-width:140px", placeholder: "user@example.com" });
+          const addRoleSel = el("select", { class: "select-sm" },
+            ["member", "admin", "owner"].map((r) => el("option", { value: r }, r)),
+          );
+
           bodyNodes = [
             el("div", { class: "kv-grid" },
               kv("org_id", shortId(org.id), org.id),
               kv("created", fmtRel(org.createdAt), fmtExact(org.createdAt)),
             ),
-            el("div", {},
-              el("div", { class: "field-label" }, `members [${members ? members.length : ".."}]`),
+            el("form", {
+              class: "drawer-section",
+              onsubmit: async (e) => {
+                e.preventDefault();
+                try {
+                  const updated = await api(`/orgs/${encodeURIComponent(org.id)}/update`, {
+                    method: "POST",
+                    body: { name: orgNameInp.value, slug: orgSlugInp.value },
+                  });
+                  toast(`updated /${updated.slug}`);
+                  openDrawer("org", { org: updated, members, confirmDelete: false });
+                  loadCurrent();
+                } catch (ex) {
+                  toast(ex.message, "danger");
+                }
+              },
+            },
+              el("div", { class: "drawer-section-head" }, el("span", {}, "org::edit")),
+              el("div", { class: "drawer-section-body" },
+                el("div", { class: "form-grid" },
+                  el("div", {}, el("label", { class: "field-label" }, "name"), orgNameInp),
+                  el("div", {}, el("label", { class: "field-label" }, "slug"), orgSlugInp),
+                ),
+                el("div", { class: "action-row" },
+                  el("button", { class: "btn btn-primary btn-sm", type: "submit" }, "save changes"),
+                ),
+              ),
+            ),
+            el("div", { class: "drawer-section" },
+              el("div", { class: "drawer-section-head" },
+                el("span", {}, `members [${members ? members.length : ".."}]`),
+              ),
               !members
-                ? el("p", { class: "muted mono" }, "loading…")
+                ? el("div", { class: "drawer-section-body" }, el("span", { class: "muted mono" }, "loading…"))
                 : members.length === 0
-                  ? el("p", { class: "muted mono" }, "empty")
-                  : el("div", { class: "panel" },
-                      members.map((m) => el("div", { class: "list-row", style: "cursor:default" },
+                  ? el("div", { class: "drawer-section-body" }, el("span", { class: "muted mono", style: "font-size:11px" }, "no members"))
+                  : members.map((m) => {
+                      const roleSel = el("select", {
+                        class: "select-sm",
+                        onclick: (e) => e.stopPropagation(),
+                        onchange: async (e) => {
+                          try {
+                            await api(`/orgs/${encodeURIComponent(org.id)}/members/${encodeURIComponent(m.userId)}/role`, {
+                              method: "POST",
+                              body: { role: e.target.value },
+                            });
+                            toast(`${m.email} -> ${e.target.value}`);
+                            await openOrgDrawer(org);
+                          } catch (ex) {
+                            toast(ex.message, "danger");
+                          }
+                        },
+                      }, ["owner", "admin", "member"].map((r) => {
+                        const o = el("option", { value: r }, r);
+                        if (r === m.role) o.selected = true;
+                        return o;
+                      }));
+                      return el("div", {
+                        class: "list-row",
+                        onclick: () => openUserDrawer(m.userId),
+                      },
                         el("div", { class: "avatar" }, initials(m.name, m.email)),
                         el("div", { style: "min-width:0;flex:1" },
                           el("div", { style: "font-weight:540", class: "truncate" }, m.name || m.email),
-                          el("div", { class: "muted mono truncate", style: "font-size:11px" }, m.email),
+                          el("div", { class: "muted mono truncate", style: "font-size:10.5px" }, m.email),
                         ),
-                        tag(m.role),
-                      )),
-                    ),
+                        roleSel,
+                        el("button", {
+                          class: "btn btn-ghost btn-icon btn-sm",
+                          type: "button",
+                          title: "Remove member",
+                          onclick: async (e) => {
+                            e.stopPropagation();
+                            try {
+                              await api(`/orgs/${encodeURIComponent(org.id)}/members/${encodeURIComponent(m.userId)}/remove`, { method: "POST" });
+                              toast(`removed ${m.email}`, "warn");
+                              await Promise.all([openOrgDrawer(org), loadCurrent()]);
+                            } catch (ex) {
+                              toast(ex.message, "danger");
+                            }
+                          },
+                        }, icon("x")),
+                      );
+                    }),
+              el("form", {
+                class: "drawer-section-body",
+                style: "border-top:1px solid var(--border);background:var(--surface-subtle)",
+                onsubmit: async (e) => {
+                  e.preventDefault();
+                  try {
+                    await api(`/orgs/${encodeURIComponent(org.id)}/members`, {
+                      method: "POST",
+                      body: { email: addEmailInp.value, role: addRoleSel.value },
+                    });
+                    toast(`added ${addEmailInp.value}`);
+                    await Promise.all([openOrgDrawer(org), loadCurrent()]);
+                  } catch (ex) {
+                    toast(ex.message, "danger");
+                  }
+                },
+              },
+                el("div", { class: "action-row" },
+                  addEmailInp,
+                  addRoleSel,
+                  el("button", { class: "btn btn-secondary btn-sm", type: "submit" }, "+ add"),
+                ),
+              ),
             ),
           ];
-          footNodes = [
-            el("button", { class: "btn btn-secondary", type: "button", onclick: () => copyText(org.id, "copied org_id") }, icon("copy"), "copy id"),
-          ];
+
+          footNodes = confirmDelete
+            ? [
+                el("span", { class: "danger-text mono", style: "font-size:11px" }, "permanently delete org?"),
+                el("button", {
+                  class: "btn btn-danger btn-sm",
+                  type: "button",
+                  style: "margin-left:auto",
+                  onclick: async () => {
+                    try {
+                      await api(`/orgs/${encodeURIComponent(org.id)}/delete`, { method: "POST" });
+                      toast(`deleted ${org.name}`, "warn");
+                      closeOverlays();
+                      loadCurrent();
+                    } catch (ex) {
+                      toast(ex.message, "danger");
+                    }
+                  },
+                }, "confirm delete"),
+                el("button", {
+                  class: "btn btn-secondary btn-sm",
+                  type: "button",
+                  onclick: () => openDrawer("org", { ...data, confirmDelete: false }),
+                }, "cancel"),
+              ]
+            : [
+                el("button", { class: "btn btn-secondary", type: "button", onclick: () => copyText(org.id, "copied org_id") }, icon("copy"), "copy id"),
+                el("button", {
+                  class: "btn btn-danger",
+                  type: "button",
+                  style: "margin-left:auto",
+                  onclick: () => openDrawer("org", { ...data, confirmDelete: true }),
+                }, icon("trash"), "delete org"),
+              ];
         } else if (type === "file") {
           const f = data;
           const url = `/files/${encodeURIComponent(f.id)}`;
@@ -2406,22 +2815,34 @@
             el("table", {},
               el("thead", {}, el("tr", {},
                 el("th", {}, "user"),
+                el("th", { style: "width:92px" }, "state"),
+                el("th", { style: "width:74px" }, "sess"),
+                el("th", { style: "width:68px" }, "orgs"),
                 el("th", {}, "uuid"),
-                el("th", { style: "width:110px" }, "joined"),
+                el("th", { style: "width:100px" }, "joined"),
               )),
-              el("tbody", {}, list.map((u) => el("tr", {},
-                el("td", {},
-                  el("div", { style: "display:flex;align-items:center;gap:9px" },
-                    el("div", { class: "avatar" }, initials(u.name, u.email)),
-                    el("div", { style: "min-width:0" },
-                      el("div", { style: "font-weight:540" }, u.name || u.email),
-                      el("div", { class: "muted mono", style: "font-size:11px" }, u.email),
+              el("tbody", {}, list.map((u) => {
+                const blocked = Boolean(u.blockedAt);
+                return el("tr", {
+                  class: `clickable${blocked ? " row-dead" : ""}`,
+                  onclick: () => openUserDrawer(u.id),
+                },
+                  el("td", {},
+                    el("div", { style: "display:flex;align-items:center;gap:9px" },
+                      el("div", { class: "avatar" }, initials(u.name, u.email)),
+                      el("div", { style: "min-width:0" },
+                        el("div", { style: "font-weight:540" }, u.name || u.email),
+                        el("div", { class: "muted mono", style: "font-size:11px" }, u.email),
+                      ),
                     ),
                   ),
-                ),
-                el("td", {}, copyChip(u.id, shortId(u.id))),
-                el("td", { class: "mono muted num", style: "font-size:11px", title: fmtExact(u.createdAt) }, fmtRel(u.createdAt)),
-              ))),
+                  el("td", {}, tag(blocked ? "dead" : "ok", blocked ? "blocked" : "active")),
+                  el("td", { class: "mono num secondary" }, u.sessionCount),
+                  el("td", { class: "mono num secondary" }, u.orgCount),
+                  el("td", {}, copyChip(u.id, shortId(u.id))),
+                  el("td", { class: "mono muted num", style: "font-size:11px", title: fmtExact(u.createdAt) }, fmtRel(u.createdAt)),
+                );
+              })),
             ),
           ));
         } else {
@@ -2442,17 +2863,7 @@
               )),
               el("tbody", {}, list.map((o) => el("tr", {
                 class: "clickable",
-                onclick: async () => {
-                  openDrawer("org", { org: o, members: null });
-                  try {
-                    const members = await api(`/orgs/${encodeURIComponent(o.id)}/members`);
-                    if (state.drawer?.type === "org" && state.drawer.data.org.id === o.id) {
-                      openDrawer("org", { org: o, members });
-                    }
-                  } catch (ex) {
-                    toast(ex.message, "danger");
-                  }
-                },
+                onclick: () => openOrgDrawer(o),
               },
                 el("td", {},
                   el("div", { style: "display:flex;align-items:center;gap:9px" },

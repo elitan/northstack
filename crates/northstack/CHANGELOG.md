@@ -10,6 +10,15 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- User and organization management in `/_admin` (adds `blocked_at` /
+  `blocked_reason` migration on `northstack_users`): click any user to edit
+  profile, impersonate (1h session cookie), revoke sessions, block/unblock
+  (immediately invalidates active sessions and blocks password/OAuth login), or
+  delete; click any organization to edit name/slug, add/remove members, change
+  roles, or delete.
+
+  **Upgrade:** nothing to do.
+
 - Redesigned `/_admin` ops console with a tight, `0px`-radius Rust/terminal UI:
   OLED-black dark mode & crisp light mode (`auto`/`light`/`dark`), ferric-rust
   `::` module breadcrumbs & active indicators, pinned TUI bottom statusline

@@ -219,3 +219,185 @@ async fn admin_manages_jobs_cron_users_orgs_emails_and_backups() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn admin_manages_user_and_org_lifecycle_block_impersonate_delete() {
+    let db = db(&NONE).await;
+    let pool = db.pool();
+
+    let app = App::<()>::new()
+        .auth(Auth::new().organizations())
+        .admin(Admin::default().token("tok"));
+    let router = app.router((), pool.clone(), Duration::from_secs(30));
+
+    let admin = Client::new(router.clone()).with_header("authorization", "Bearer tok");
+    let alice = Client::new(router.clone());
+    let bob = Client::new(router.clone());
+
+    let alice_sess: AuthSession = alice
+        .call(
+            "auth.signup",
+            &json!({ "email": "alice@example.com", "password": "password123", "name": "Alice" }),
+        )
+        .await
+        .unwrap();
+    let bob_sess: AuthSession = bob
+        .call(
+            "auth.signup",
+            &json!({ "email": "bob@example.com", "password": "password123", "name": "Bob" }),
+        )
+        .await
+        .unwrap();
+    let org: northstack::AuthOrg = alice
+        .call("orgs.create", &json!({ "name": "Acme Corp" }))
+        .await
+        .unwrap();
+
+    // Detail endpoint returns sessions, orgs, and impersonate capability.
+    let (status, body) = admin
+        .get(&format!("/_admin/api/users/{}", alice_sess.user.id))
+        .await;
+    assert_eq!(status, 200);
+    let detail: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(detail["user"]["sessionCount"], 1);
+    assert_eq!(detail["orgs"][0]["orgSlug"], "acme-corp");
+    assert_eq!(detail["canImpersonate"], true);
+
+    // Update user name & email.
+    let (status, body) = admin
+        .post_raw(
+            &format!("/_admin/api/users/{}/update", alice_sess.user.id),
+            serde_json::to_vec(&json!({ "name": "Alice L.", "email": "alice.new@example.com" }))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let updated: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(updated["name"], "Alice L.");
+    assert_eq!(updated["email"], "alice.new@example.com");
+
+    // Block user immediately revokes sessions and blocks login + impersonation.
+    let (status, _) = admin
+        .post_raw(
+            &format!("/_admin/api/users/{}/block", alice_sess.user.id),
+            serde_json::to_vec(&json!({ "reason": "abuse" })).unwrap(),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let me_after_block: Option<AuthSession> = alice.call("auth.me", &()).await.unwrap();
+    assert!(me_after_block.is_none());
+    let login_err = alice
+        .call::<_, AuthSession>(
+            "auth.login",
+            &json!({ "email": "alice.new@example.com", "password": "password123" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(login_err.code, northstack::ErrorCode::Forbidden);
+    let (status, _) = admin
+        .post_raw(
+            &format!("/_admin/api/users/{}/impersonate", alice_sess.user.id),
+            vec![],
+        )
+        .await;
+    assert_eq!(status, 403);
+
+    // Unblock restores login and impersonation.
+    let (status, _) = admin
+        .post_raw(
+            &format!("/_admin/api/users/{}/unblock", alice_sess.user.id),
+            vec![],
+        )
+        .await;
+    assert_eq!(status, 200);
+
+    let imp = Client::new(router.clone()).with_header("authorization", "Bearer tok");
+    let (status, _) = imp
+        .post_raw(
+            &format!("/_admin/api/users/{}/impersonate", alice_sess.user.id),
+            vec![],
+        )
+        .await;
+    assert_eq!(status, 200);
+    let imp_me: Option<AuthSession> = imp.call("auth.me", &()).await.unwrap();
+    assert_eq!(imp_me.unwrap().user.id, alice_sess.user.id);
+
+    // Revoke sessions logs out impersonated session too.
+    let (status, body) = admin
+        .post_raw(
+            &format!("/_admin/api/users/{}/revoke-sessions", alice_sess.user.id),
+            vec![],
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["revoked"],
+        1
+    );
+    assert!(
+        imp.call::<_, Option<AuthSession>>("auth.me", &())
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Org management: rename, add Bob, promote Bob to admin, remove Bob, delete org.
+    let (status, body) = admin
+        .post_raw(
+            &format!("/_admin/api/orgs/{}/update", org.id),
+            serde_json::to_vec(&json!({ "name": "Acme Labs", "slug": "Acme Labs!" })).unwrap(),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let updated_org: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(updated_org["name"], "Acme Labs");
+    assert_eq!(updated_org["slug"], "acme-labs");
+
+    let (status, _) = admin
+        .post_raw(
+            &format!("/_admin/api/orgs/{}/members", org.id),
+            serde_json::to_vec(&json!({ "email": "bob@example.com", "role": "member" })).unwrap(),
+        )
+        .await;
+    assert_eq!(status, 200);
+
+    let (status, _) = admin
+        .post_raw(
+            &format!(
+                "/_admin/api/orgs/{}/members/{}/role",
+                org.id, bob_sess.user.id
+            ),
+            serde_json::to_vec(&json!({ "role": "admin" })).unwrap(),
+        )
+        .await;
+    assert_eq!(status, 200);
+
+    let (status, _) = admin
+        .post_raw(
+            &format!(
+                "/_admin/api/orgs/{}/members/{}/remove",
+                org.id, bob_sess.user.id
+            ),
+            vec![],
+        )
+        .await;
+    assert_eq!(status, 200);
+
+    let (status, _) = admin
+        .post_raw(&format!("/_admin/api/orgs/{}/delete", org.id), vec![])
+        .await;
+    assert_eq!(status, 200);
+
+    // Delete user.
+    let (status, _) = admin
+        .post_raw(
+            &format!("/_admin/api/users/{}/delete", bob_sess.user.id),
+            vec![],
+        )
+        .await;
+    assert_eq!(status, 200);
+    let (status, _) = admin
+        .get(&format!("/_admin/api/users/{}", bob_sess.user.id))
+        .await;
+    assert_eq!(status, 404);
+}

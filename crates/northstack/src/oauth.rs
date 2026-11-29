@@ -237,6 +237,18 @@ async fn callback(
         Err(err) => return err.into_response(),
     };
 
+    match sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
+        "SELECT blocked_at FROM northstack_users WHERE id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(&st.pool)
+    .await
+    {
+        Ok(Some(Some(_))) => return RpcError::forbidden("account is blocked").into_response(),
+        Ok(_) => {}
+        Err(e) => return RpcError::internal(e).into_response(),
+    }
+
     let active_org_id = if st.auth.organizations_enabled() {
         match crate::orgs::first_org_for_user(&st.pool, user_id).await {
             Ok(o) => o.map(|x| x.id),
