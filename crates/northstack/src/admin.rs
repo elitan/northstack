@@ -110,10 +110,7 @@ impl Admin {
                 return true;
             }
         }
-        if self.allow_localhost && request_host(headers).is_some_and(is_loopback_host) {
-            return true;
-        }
-        false
+        self.allow_localhost && request_host(headers).is_some_and(is_loopback_host)
     }
 }
 
