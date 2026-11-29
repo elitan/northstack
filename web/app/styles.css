@@ -16,25 +16,19 @@ input, textarea, select { background: var(--card); border: 1px solid var(--borde
 textarea { min-height: 72px; resize: vertical; }
 button { background: var(--accent); color: white; border: 0; border-radius: 8px; padding: 8px 14px; cursor: pointer; }
 button:disabled { opacity: .6; }
-button.link { background: none; color: var(--muted); padding: 0; text-decoration: underline; }
 .create { display: grid; gap: 8px; margin: 20px 0; }
 .row { display: flex; gap: 12px; align-items: center; }
 .toolbar { display: flex; gap: 8px; margin-bottom: 12px; }
 .toolbar input { flex: 1; min-width: 0; }
 .notes { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
-.notes li { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+.notes li { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: flex; gap: 10px; align-items: center; }
+.notes li .title { flex: 1; min-width: 0; color: inherit; text-decoration: none; font-weight: 600; overflow-wrap: anywhere; }
+.notes li .title:hover { text-decoration: underline; }
 .notes li.done .title { text-decoration: line-through; color: var(--muted); }
-.notes label { display: flex; gap: 8px; align-items: center; font-weight: 600; }
-.notes p { margin: 6px 0 0; white-space: pre-wrap; }
-.meta { display: flex; gap: 12px; margin-top: 8px; flex-wrap: wrap; }
 .topbar { display: flex; gap: 16px; align-items: center; max-width: 640px; margin: 0 auto; padding: 14px 16px 0; }
 .topbar a { color: var(--muted); text-decoration: none; }
 .topbar a.active { color: var(--fg); font-weight: 600; }
 .topbar a.brand { color: var(--accent); font-weight: 700; margin-right: auto; }
-.notes li { display: flex; gap: 10px; align-items: center; }
-.notes li .title { flex: 1; min-width: 0; color: inherit; text-decoration: none; font-weight: 600; overflow-wrap: anywhere; }
-.notes li .title:hover { text-decoration: underline; }
-.notes li.done .title { text-decoration: line-through; color: var(--muted); }
 .count { white-space: nowrap; }
 .back { display: inline-block; margin-bottom: 12px; color: var(--muted); text-decoration: none; }
 button.danger { background: transparent; color: var(--error); border: 1px solid var(--border); }

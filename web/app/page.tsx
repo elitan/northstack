@@ -47,14 +47,20 @@ function withParam(name: string, value: string | undefined): string {
   const params = new URLSearchParams(location.search);
   if (value) params.set(name, value);
   else params.delete(name);
-  return `?${params}`;
+  const qs = params.toString();
+  return qs ? `?${qs}` : location.pathname;
 }
 
 function Filters({ q, status }: { q: string; status: string }) {
   // Keep typing snappy: local state, then update the URL after a pause.
   const [text, setText] = useState(q);
+  const [prevQ, setPrevQ] = useState(q);
+  if (q !== prevQ) {
+    setPrevQ(q);
+    if (text.trim() !== q) setText(q);
+  }
   useEffect(() => {
-    if (text === q) return;
+    if (text.trim() === q) return;
     const id = setTimeout(() => navigate(withParam("q", text.trim() || undefined), { replace: true }), 250);
     return () => clearTimeout(id);
   }, [text, q]);

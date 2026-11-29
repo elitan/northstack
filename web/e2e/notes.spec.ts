@@ -21,6 +21,13 @@ test("notes: create, count, filter, edit, delete", async ({ page }) => {
   await page.reload();
   await expect(row).toBeVisible();
 
+  // Navigating back to "/" clears the search box instead of snapping back.
+  await page.getByRole("link", { name: "Notes", exact: true }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByLabel("Search notes")).toHaveValue("");
+  await page.waitForTimeout(350);
+  await expect(page).toHaveURL(/\/$/);
+
   // Toggle done, then filter on it.
   // click(), not check(): the box is controlled, so it can flash back for a frame
   // before the optimistic state renders. The assertions below wait for the result.
@@ -31,13 +38,15 @@ test("notes: create, count, filter, edit, delete", async ({ page }) => {
   await expect(page).toHaveURL(/status=done/);
   await expect(row).toBeVisible();
 
-  // Open, edit, save.
+  // Open, edit title and body, save, and verify word count updates on the detail page.
   await row.getByRole("link", { name: title }).click();
   await expect(page).toHaveURL(/\/notes\/[0-9a-f-]{36}$/);
   const url = page.url();
   await page.getByLabel("Title").fill(`${title} edited`);
+  await page.getByLabel("Body").fill("one two three four five");
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByText("Saved")).toBeVisible();
+  await expect(page.getByText("5 words")).toBeVisible({ timeout: 15_000 });
 
   // Delete: back to the list, and the old URL is a 404 from the API.
   await page.getByRole("button", { name: "Delete" }).click();

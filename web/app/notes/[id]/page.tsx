@@ -5,8 +5,12 @@ import { api, navigate, notFound, type Note, type PageProps } from "northstack";
 import { PrioritySelect } from "../../components/priority";
 
 export default function NotePage({ params }: PageProps<{ id: string }>) {
-  if (!/^[0-9a-f-]{36}$/i.test(params.id)) notFound();
-  const note = api.notes.get.useQuery({ id: params.id });
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(params.id)) notFound();
+  const note = api.notes.get.useQuery(
+    { id: params.id },
+    // Word count resets when the body changes: poll until the background job finishes.
+    { refetchInterval: (data) => (data?.wordCount === null ? 1000 : false) },
+  );
   return (
     <>
       <title>{`${note.title} · northstack`}</title>
@@ -34,7 +38,7 @@ function EditNote({ note }: { note: Note }) {
       className="create"
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate({ id: note.id, title, body, priority });
+        save.mutate({ id: note.id, title, body: body !== note.body ? body : undefined, priority });
       }}
     >
       <input value={title} onChange={(e) => setTitle(e.target.value)} aria-label="Title" />
@@ -48,8 +52,8 @@ function EditNote({ note }: { note: Note }) {
         <button type="submit" disabled={!dirty || save.isPending}>
           {save.isPending ? "Saving…" : "Save"}
         </button>
-        <button type="button" className="danger" onClick={() => remove.mutate({ id: note.id })}>
-          Delete
+        <button type="button" className="danger" disabled={remove.isPending} onClick={() => remove.mutate({ id: note.id })}>
+          {remove.isPending ? "Deleting…" : "Delete"}
         </button>
         {save.isSuccess && !dirty && <span className="muted">Saved</span>}
         {(save.error ?? remove.error) && <span className="error">{(save.error ?? remove.error)?.message}</span>}
