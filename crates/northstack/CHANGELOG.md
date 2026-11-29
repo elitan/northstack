@@ -10,6 +10,17 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Redesigned `/_admin` ops console: persistent sidebar navigation with live
+  counters, `⌘K` command palette & keyboard shortcuts (`G O/J/C/U/F/M/B`, `R`),
+  System/Light/Dark theme toggle, 5s live polling toggle, job queue health bar,
+  slide-over inspector drawers (syntax-highlighted JSON payloads, org member
+  roles, file previews), split-pane Mailbox with sandboxed HTML preview, new
+  **Files** tab (`/_admin/api/files`), richer cron schedules with next-run
+  countdowns (`/_admin/api/cron/details`), and org members API
+  (`/_admin/api/orgs/{id}/members`).
+
+  **Upgrade:** nothing to do.
+
 - Faster local and CI builds: strip `cargo run` package env vars
   (`CARGO_MANIFEST_DIR`, `CARGO_PKG_*`, etc.) before CLI scripts run nested
   `cargo` commands (eliminating redundant `ring`/`rustls`/`northstack`

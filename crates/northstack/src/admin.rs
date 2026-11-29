@@ -33,7 +33,7 @@ use crate::auth::{
     should_set_secure,
 };
 use crate::backup::{BackupConfig, BackupRecord};
-use crate::cron::Cron;
+use crate::cron::{Cron, CronEntryInfo};
 use crate::error::RpcError;
 
 const ADMIN_HTML: &str = include_str!("admin.html");
@@ -120,6 +120,7 @@ struct AdminState {
     cron: Cron,
     backups: Option<BackupConfig>,
     config: Admin,
+    started_at: std::time::Instant,
 }
 
 pub(crate) fn router(
@@ -133,6 +134,7 @@ pub(crate) fn router(
         cron,
         backups,
         config,
+        started_at: std::time::Instant::now(),
     };
     axum::Router::new()
         .route("/_admin", axum::routing::get(ui))
@@ -155,11 +157,20 @@ pub(crate) fn router(
         )
         .route("/_admin/api/cron", axum::routing::get(list_cron))
         .route(
+            "/_admin/api/cron/details",
+            axum::routing::get(list_cron_details),
+        )
+        .route(
             "/_admin/api/cron/{name}/fire",
             axum::routing::post(fire_cron),
         )
         .route("/_admin/api/users", axum::routing::get(list_users))
         .route("/_admin/api/orgs", axum::routing::get(list_orgs))
+        .route(
+            "/_admin/api/orgs/{id}/members",
+            axum::routing::get(list_org_members),
+        )
+        .route("/_admin/api/files", axum::routing::get(list_files))
         .route("/_admin/api/emails", axum::routing::get(list_emails))
         .route("/_admin/api/backups", axum::routing::get(list_backups))
         .route("/_admin/api/backups/run", axum::routing::post(run_backup))
@@ -263,10 +274,16 @@ struct Overview {
     job_counts: JobCounts,
     users_count: i64,
     orgs_count: i64,
+    files_count: i64,
+    files_total_bytes: i64,
     emails_count: i64,
     backups_count: i64,
+    last_backup_at: Option<DateTime<Utc>>,
     cron_names: Vec<&'static str>,
+    cron_entries: Vec<CronEntryInfo>,
     backups_enabled: bool,
+    uptime_secs: u64,
+    recent_jobs: Vec<AdminJobRow>,
 }
 
 async fn overview(
@@ -300,12 +317,29 @@ async fn overview(
     let orgs_count: i64 = sqlx::query_scalar("SELECT count(*) FROM northstack_orgs")
         .fetch_one(&st.pool)
         .await?;
+    let (files_count, files_total_bytes): (i64, i64) =
+        sqlx::query_as("SELECT count(*), COALESCE(sum(size_bytes), 0) FROM northstack_files")
+            .fetch_one(&st.pool)
+            .await?;
     let emails_count: i64 = sqlx::query_scalar("SELECT count(*) FROM northstack_emails")
         .fetch_one(&st.pool)
         .await?;
     let backups_count: i64 = sqlx::query_scalar("SELECT count(*) FROM northstack_backups")
         .fetch_one(&st.pool)
         .await?;
+    let last_backup_at: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT created_at FROM northstack_backups WHERE status = 'ok' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_optional(&st.pool)
+    .await?;
+    let recent_jobs: Vec<AdminJobRow> = sqlx::query_as(
+        "SELECT id, kind, payload, status, attempts, max_attempts, run_at, last_error, created_at, finished_at
+         FROM northstack_jobs
+         ORDER BY CASE status WHEN 'dead' THEN 0 WHEN 'running' THEN 1 WHEN 'queued' THEN 2 ELSE 3 END, id DESC
+         LIMIT 8",
+    )
+    .fetch_all(&st.pool)
+    .await?;
 
     Ok(Json(Overview {
         db_size_bytes: page_count * page_size,
@@ -318,10 +352,16 @@ async fn overview(
         },
         users_count,
         orgs_count,
+        files_count,
+        files_total_bytes,
         emails_count,
         backups_count,
+        last_backup_at,
         cron_names: st.cron.names(),
+        cron_entries: st.cron.entries_info(),
         backups_enabled: st.backups.is_some(),
+        uptime_secs: st.started_at.elapsed().as_secs(),
+        recent_jobs,
     }))
 }
 
@@ -438,6 +478,15 @@ async fn list_cron(
     Ok(Json(st.cron.names()))
 }
 
+async fn list_cron_details(
+    State(st): State<AdminState>,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+) -> Result<Json<Vec<CronEntryInfo>>, RpcError> {
+    check_auth(&st, &headers, &extensions, false)?;
+    Ok(Json(st.cron.entries_info()))
+}
+
 async fn fire_cron(
     State(st): State<AdminState>,
     headers: HeaderMap,
@@ -497,6 +546,73 @@ async fn list_orgs(
     .fetch_all(&st.pool)
     .await?;
     Ok(Json(orgs))
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+struct AdminOrgMemberRow {
+    user_id: Uuid,
+    email: String,
+    name: String,
+    role: String,
+    created_at: DateTime<Utc>,
+}
+
+async fn list_org_members(
+    State(st): State<AdminState>,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    Path(org_id): Path<Uuid>,
+) -> Result<Json<Vec<AdminOrgMemberRow>>, RpcError> {
+    check_auth(&st, &headers, &extensions, false)?;
+    let members: Vec<AdminOrgMemberRow> = sqlx::query_as(
+        "SELECT u.id AS user_id, u.email, u.name, m.role, m.created_at
+         FROM northstack_org_members m
+         JOIN northstack_users u ON u.id = m.user_id
+         WHERE m.org_id = $1
+         ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, u.email ASC",
+    )
+    .bind(org_id)
+    .fetch_all(&st.pool)
+    .await?;
+    Ok(Json(members))
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+struct AdminFileRow {
+    id: Uuid,
+    filename: String,
+    content_type: String,
+    size_bytes: i64,
+    public: bool,
+    uploaded_by: Option<Uuid>,
+    uploader_email: Option<String>,
+    org_id: Option<Uuid>,
+    org_name: Option<String>,
+    created_at: DateTime<Utc>,
+}
+
+async fn list_files(
+    State(st): State<AdminState>,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+) -> Result<Json<Vec<AdminFileRow>>, RpcError> {
+    check_auth(&st, &headers, &extensions, false)?;
+    let files: Vec<AdminFileRow> = sqlx::query_as(
+        "SELECT f.id, f.filename, f.content_type, f.size_bytes, f.public,
+                f.uploaded_by, u.email AS uploader_email,
+                f.org_id, o.name AS org_name,
+                f.created_at
+         FROM northstack_files f
+         LEFT JOIN northstack_users u ON u.id = f.uploaded_by
+         LEFT JOIN northstack_orgs o ON o.id = f.org_id
+         ORDER BY f.created_at DESC
+         LIMIT 200",
+    )
+    .fetch_all(&st.pool)
+    .await?;
+    Ok(Json(files))
 }
 
 async fn list_emails(

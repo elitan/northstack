@@ -25,11 +25,21 @@ type MakePayload = Arc<dyn Fn(DateTime<Utc>) -> serde_json::Value + Send + Sync>
 #[derive(Clone)]
 struct Entry {
     name: &'static str,
+    expr: String,
     schedule: cron::Schedule,
     kind: &'static str,
     max_attempts: i32,
     timeout: Duration,
     make: MakePayload,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CronEntryInfo {
+    pub name: &'static str,
+    pub expr: String,
+    pub kind: &'static str,
+    pub next_run_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Default, Clone)]
@@ -61,6 +71,7 @@ impl Cron {
         );
         self.entries.push(Entry {
             name,
+            expr: expr.to_string(),
             schedule,
             kind: J::KIND,
             max_attempts: J::MAX_ATTEMPTS,
@@ -86,6 +97,19 @@ impl Cron {
 
     pub fn names(&self) -> Vec<&'static str> {
         self.entries.iter().map(|e| e.name).collect()
+    }
+
+    pub(crate) fn entries_info(&self) -> Vec<CronEntryInfo> {
+        let now = Utc::now();
+        self.entries
+            .iter()
+            .map(|e| CronEntryInfo {
+                name: e.name,
+                expr: e.expr.clone(),
+                kind: e.kind,
+                next_run_at: e.schedule.after(&now).next(),
+            })
+            .collect()
     }
 
     /// Enqueue the run for `name` scheduled at `at`, exactly as the scheduler

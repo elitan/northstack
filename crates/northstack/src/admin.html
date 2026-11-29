@@ -3,84 +3,1501 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>northstack · Ops</title>
+  <title>Northstack · Ops</title>
   <style>
     :root {
-      --bg: #fafaf9; --fg: #1c1917; --muted: #78716c; --border: #e7e5e4;
-      --card: #ffffff; --accent: #0f766e; --danger: #b91c1c; --warn: #b45309;
-      font-family: system-ui, -apple-system, sans-serif; color: var(--fg); background: var(--bg);
+      --bg: #fafafa;
+      --sidebar-bg: #ffffff;
+      --surface: #ffffff;
+      --surface-subtle: #f4f4f5;
+      --surface-hover: #f4f4f5;
+      --surface-active: #ececef;
+      --fg: #09090b;
+      --fg-secondary: #52525b;
+      --fg-muted: #71717a;
+      --fg-faint: #a1a1aa;
+      --border: rgba(9, 9, 11, 0.08);
+      --border-strong: rgba(9, 9, 11, 0.14);
+      --primary: #09090b;
+      --primary-fg: #ffffff;
+      --primary-hover: #27272a;
+      --accent: #2563eb;
+      --accent-soft: rgba(37, 99, 235, 0.10);
+      --accent-border: rgba(37, 99, 235, 0.22);
+      --ok: #059669;
+      --ok-soft: rgba(16, 185, 129, 0.10);
+      --ok-border: rgba(16, 185, 129, 0.24);
+      --warn: #d97706;
+      --warn-soft: rgba(245, 158, 11, 0.10);
+      --warn-border: rgba(245, 158, 11, 0.24);
+      --danger: #dc2626;
+      --danger-soft: rgba(239, 68, 68, 0.09);
+      --danger-border: rgba(239, 68, 68, 0.24);
+      --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.04);
+      --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.05);
+      --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.14), 0 0 0 1px rgba(0, 0, 0, 0.06);
+      --card-highlight: none;
+      --topbar-bg: rgba(250, 250, 250, 0.82);
+      --scrim: rgba(9, 9, 11, 0.36);
+      --code-bg: #f4f4f5;
+      --json-key: #1d4ed8;
+      --json-str: #047857;
+      --json-num: #b45309;
+      --json-bool: #7c3aed;
+      --radius-sm: 6px;
+      --radius: 10px;
+      --radius-lg: 14px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+      --font-mono: "SF Mono", ui-monospace, "Geist Mono", "Cascadia Code", Menlo, Consolas, monospace;
+      color-scheme: light;
     }
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --bg: #1c1917; --fg: #f5f5f4; --muted: #a8a29e; --border: #44403c;
-        --card: #292524; --accent: #2dd4bf; --danger: #f87171; --warn: #fbbf24;
+
+    :root[data-theme="dark"] {
+      --bg: #09090b;
+      --sidebar-bg: #0c0c0e;
+      --surface: #111113;
+      --surface-subtle: #18181b;
+      --surface-hover: #1c1c20;
+      --surface-active: #232329;
+      --fg: #fafafa;
+      --fg-secondary: #a1a1aa;
+      --fg-muted: #71717a;
+      --fg-faint: #52525b;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.15);
+      --primary: #fafafa;
+      --primary-fg: #09090b;
+      --primary-hover: #e4e4e7;
+      --accent: #60a5fa;
+      --accent-soft: rgba(59, 130, 246, 0.14);
+      --accent-border: rgba(59, 130, 246, 0.28);
+      --ok: #34d399;
+      --ok-soft: rgba(16, 185, 129, 0.13);
+      --ok-border: rgba(16, 185, 129, 0.28);
+      --warn: #fbbf24;
+      --warn-soft: rgba(245, 158, 11, 0.13);
+      --warn-border: rgba(245, 158, 11, 0.28);
+      --danger: #f87171;
+      --danger-soft: rgba(239, 68, 68, 0.13);
+      --danger-border: rgba(239, 68, 68, 0.28);
+      --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.35);
+      --shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.45);
+      --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.09);
+      --card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+      --topbar-bg: rgba(9, 9, 11, 0.80);
+      --scrim: rgba(0, 0, 0, 0.62);
+      --code-bg: #16161a;
+      --json-key: #93c5fd;
+      --json-str: #6ee7b7;
+      --json-num: #fcd34d;
+      --json-bool: #c4b5fd;
+      color-scheme: dark;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    svg { width: 15px; height: 15px; flex-shrink: 0; display: block; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      letter-spacing: -0.01em;
+    }
+
+    .num { font-variant-numeric: tabular-nums; }
+    .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .muted { color: var(--fg-muted); }
+    .secondary { color: var(--fg-secondary); }
+    .danger-text { color: var(--danger); }
+
+    /* App Shell */
+    .shell {
+      display: grid;
+      grid-template-columns: 244px minmax(0, 1fr);
+      min-height: 100vh;
+    }
+
+    /* Sidebar */
+    .sidebar {
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      background: var(--sidebar-bg);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 14px 12px 12px;
+      z-index: 20;
+      user-select: none;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 4px 8px 14px;
+    }
+
+    .brand-mark {
+      width: 24px;
+      height: 24px;
+      border-radius: 7px;
+      background: var(--primary);
+      color: var(--primary-fg);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    .brand-name {
+      font-weight: 650;
+      font-size: 14px;
+      letter-spacing: -0.02em;
+      color: var(--fg);
+    }
+
+    .brand-tag {
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--fg-muted);
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 1px 5px;
+      margin-left: auto;
+    }
+
+    .cmd-trigger {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      padding: 7px 9px;
+      margin-bottom: 14px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--fg-muted);
+      font: inherit;
+      font-size: 12.5px;
+      cursor: pointer;
+      transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+    }
+
+    .cmd-trigger svg { width: 14px; height: 14px; opacity: 0.75; }
+    .cmd-trigger:hover {
+      border-color: var(--border-strong);
+      color: var(--fg-secondary);
+    }
+
+    .kbd {
+      margin-left: auto;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--fg-muted);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      padding: 0 5px;
+      line-height: 1.6;
+    }
+
+    .nav-scroll {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .nav-group-label {
+      font-size: 11px;
+      font-weight: 550;
+      color: var(--fg-muted);
+      padding: 0 9px 5px;
+      letter-spacing: 0.01em;
+    }
+
+    .nav-list {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .nav-item {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      width: 100%;
+      padding: 7px 9px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--fg-secondary);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 480;
+      cursor: pointer;
+      text-align: left;
+      transition: background 120ms ease, color 120ms ease;
+    }
+
+    .nav-item svg {
+      width: 15px;
+      height: 15px;
+      opacity: 0.72;
+      flex-shrink: 0;
+    }
+
+    .nav-item:hover {
+      background: var(--surface-hover);
+      color: var(--fg);
+    }
+
+    .nav-item.active {
+      background: var(--surface-active);
+      color: var(--fg);
+      font-weight: 560;
+    }
+
+    .nav-item.active svg { opacity: 1; }
+
+    .nav-badge {
+      margin-left: auto;
+      font-size: 11px;
+      font-weight: 560;
+      font-variant-numeric: tabular-nums;
+      color: var(--fg-muted);
+      padding: 0 6px;
+      border-radius: 999px;
+      line-height: 1.65;
+    }
+
+    .nav-badge.alert {
+      background: var(--danger-soft);
+      color: var(--danger);
+      border: 1px solid var(--danger-border);
+    }
+
+    .sidebar-footer {
+      border-top: 1px solid var(--border);
+      padding-top: 10px;
+      margin-top: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .live-toggle {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 9px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--fg-secondary);
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+      transition: border-color 140ms ease, background 140ms ease;
+    }
+
+    .live-toggle:hover { border-color: var(--border-strong); color: var(--fg); }
+
+    .pulse-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--fg-faint);
+      flex-shrink: 0;
+    }
+
+    .pulse-dot.on {
+      background: var(--ok);
+      box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55);
+      animation: pulse 2.2s infinite;
+    }
+
+    .pulse-dot.blue {
+      background: var(--accent);
+      box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.55);
+      animation: pulse-blue 1.8s infinite;
+    }
+
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.48); }
+      70% { box-shadow: 0 0 0 6px rgba(16, 185, 129, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+    }
+
+    @keyframes pulse-blue {
+      0% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.48); }
+      70% { box-shadow: 0 0 0 5px rgba(59, 130, 246, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0); }
+    }
+
+    .theme-seg {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .theme-seg button {
+      border: 0;
+      background: transparent;
+      color: var(--fg-muted);
+      border-radius: 5px;
+      padding: 4px 0;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      transition: background 120ms ease, color 120ms ease;
+    }
+
+    .theme-seg button:hover { color: var(--fg); }
+
+    .theme-seg button.active {
+      background: var(--surface);
+      color: var(--fg);
+      box-shadow: var(--shadow-xs);
+    }
+
+    .theme-seg svg { width: 13px; height: 13px; }
+
+    /* Main Column */
+    .main-col {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      height: 56px;
+      padding: 0 28px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      background: var(--topbar-bg);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .mobile-menu-btn {
+      display: none;
+      width: 32px;
+      height: 32px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--fg);
+      place-items: center;
+      cursor: pointer;
+    }
+
+    .topbar-title-wrap {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .topbar-title {
+      font-size: 15px;
+      font-weight: 620;
+      letter-spacing: -0.02em;
+      margin: 0;
+    }
+
+    .topbar-sub {
+      font-size: 12px;
+      color: var(--fg-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .topbar-actions {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .content {
+      width: 100%;
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 24px 28px 64px;
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 7px;
+      font: inherit;
+      font-size: 12.5px;
+      font-weight: 530;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: background 120ms ease, border-color 120ms ease, color 120ms ease, transform 80ms ease;
+      white-space: nowrap;
+      text-decoration: none;
+    }
+
+    .btn:active:not(:disabled) { transform: scale(0.985); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn svg { width: 14px; height: 14px; flex-shrink: 0; }
+
+    .btn-primary {
+      background: var(--primary);
+      color: var(--primary-fg);
+      box-shadow: var(--shadow-xs);
+    }
+
+    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--fg);
+      border-color: var(--border-strong);
+      box-shadow: var(--shadow-xs);
+    }
+
+    .btn-secondary:hover:not(:disabled) { background: var(--surface-hover); }
+
+    .btn-ghost {
+      background: transparent;
+      color: var(--fg-secondary);
+    }
+
+    .btn-ghost:hover:not(:disabled) { background: var(--surface-hover); color: var(--fg); }
+
+    .btn-danger {
+      background: var(--danger-soft);
+      color: var(--danger);
+      border-color: var(--danger-border);
+    }
+
+    .btn-danger:hover:not(:disabled) { background: var(--danger); color: #fff; border-color: var(--danger); }
+
+    .btn-sm { height: 27px; padding: 0 9px; font-size: 12px; border-radius: 6px; }
+    .btn-icon { width: 32px; padding: 0; }
+    .btn-icon.btn-sm { width: 27px; }
+
+    .spin svg { animation: spin 700ms linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Banners */
+    .banner {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 11px 14px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      margin-bottom: 20px;
+      box-shadow: var(--shadow-xs), var(--card-highlight);
+    }
+
+    .banner.ok {
+      border-color: var(--ok-border);
+      background: var(--ok-soft);
+    }
+
+    .banner.danger {
+      border-color: var(--danger-border);
+      background: var(--danger-soft);
+    }
+
+    .banner.danger > svg { color: var(--danger); width: 16px; height: 16px; }
+    .banner-text { font-size: 13px; color: var(--fg); font-weight: 560; }
+    .banner-sub { font-size: 12.5px; color: var(--fg-secondary); margin-left: 8px; font-weight: 400; }
+    .banner-actions { margin-left: auto; display: flex; gap: 6px; }
+
+    /* Cards & KPI Grid */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 16px 18px;
+      box-shadow: var(--shadow-xs), var(--card-highlight);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      cursor: pointer;
+      transition: border-color 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+      text-align: left;
+    }
+
+    .kpi-card:hover {
+      border-color: var(--border-strong);
+      box-shadow: var(--shadow-sm), var(--card-highlight);
+    }
+
+    .kpi-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: var(--fg-muted);
+      font-size: 12px;
+      font-weight: 520;
+    }
+
+    .kpi-head svg { width: 14px; height: 14px; opacity: 0.7; }
+
+    .kpi-val {
+      font-size: 26px;
+      font-weight: 660;
+      letter-spacing: -0.03em;
+      line-height: 1.15;
+      color: var(--fg);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .kpi-sub {
+      font-size: 12px;
+      color: var(--fg-muted);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .health-bar {
+      display: flex;
+      height: 5px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: var(--surface-subtle);
+      gap: 1.5px;
+      margin-top: 4px;
+    }
+
+    .health-bar span { display: block; height: 100%; border-radius: 999px; }
+    .hb-done { background: var(--ok); }
+    .hb-running { background: var(--accent); }
+    .hb-queued { background: var(--warn); }
+    .hb-dead { background: var(--danger); }
+
+    /* Two-column Overview Grid */
+    .split-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+      gap: 14px;
+      align-items: start;
+    }
+
+    .stack { display: flex; flex-direction: column; gap: 14px; }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-xs), var(--card-highlight);
+      overflow: hidden;
+    }
+
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .panel-title {
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      margin: 0;
+    }
+
+    .panel-link {
+      font-size: 12px;
+      color: var(--fg-muted);
+      background: none;
+      border: 0;
+      cursor: pointer;
+      font: inherit;
+      padding: 2px 6px;
+      border-radius: 5px;
+      transition: color 120ms ease, background 120ms ease;
+    }
+
+    .panel-link:hover { color: var(--fg); background: var(--surface-hover); }
+
+    /* Compact list rows inside panels */
+    .list-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--border);
+      cursor: pointer;
+      transition: background 100ms ease;
+    }
+
+    .list-row:last-child { border-bottom: 0; }
+    .list-row:hover { background: var(--surface-hover); }
+
+    /* Toolbar & Filters */
+    .toolbar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+
+    .segmented {
+      display: inline-flex;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .segmented button {
+      border: 0;
+      background: transparent;
+      color: var(--fg-secondary);
+      font: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 4px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: background 120ms ease, color 120ms ease;
+    }
+
+    .segmented button:hover { color: var(--fg); }
+
+    .segmented button.active {
+      background: var(--surface);
+      color: var(--fg);
+      font-weight: 560;
+      box-shadow: var(--shadow-xs);
+    }
+
+    .seg-count {
+      font-size: 11px;
+      color: var(--fg-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .search-box {
+      position: relative;
+      flex: 1;
+      min-width: 200px;
+      max-width: 340px;
+    }
+
+    .search-box svg {
+      position: absolute;
+      left: 10px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 14px;
+      height: 14px;
+      color: var(--fg-muted);
+      pointer-events: none;
+    }
+
+    .search-input {
+      width: 100%;
+      height: 32px;
+      padding: 0 10px 0 31px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      color: var(--fg);
+      font: inherit;
+      font-size: 12.5px;
+      outline: none;
+      transition: border-color 140ms ease, box-shadow 140ms ease;
+    }
+
+    .search-input::placeholder { color: var(--fg-faint); }
+    .search-input:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+
+    /* Data Tables */
+    .table-wrap {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-xs), var(--card-highlight);
+      overflow-x: auto;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+
+    th {
+      text-align: left;
+      padding: 10px 14px;
+      font-size: 11.5px;
+      font-weight: 560;
+      color: var(--fg-muted);
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-subtle);
+      white-space: nowrap;
+    }
+
+    td {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+
+    tbody tr:last-child td { border-bottom: 0; }
+    tbody tr.clickable { cursor: pointer; transition: background 100ms ease; }
+    tbody tr.clickable:hover { background: var(--surface-hover); }
+
+    /* Pills & Badges */
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      font-weight: 540;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--fg-secondary);
+      white-space: nowrap;
+      line-height: 1.5;
+    }
+
+    .pill .dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; }
+    .pill.done, .pill.ok, .pill.sent, .pill.owner { background: var(--ok-soft); color: var(--ok); border-color: var(--ok-border); }
+    .pill.queued, .pill.admin, .pill.captured { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-border); }
+    .pill.running, .pill.public { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
+    .pill.dead, .pill.failed { background: var(--danger-soft); color: var(--danger); border-color: var(--danger-border); }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--fg-secondary);
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 2px 7px;
+      cursor: pointer;
+      transition: border-color 120ms ease, color 120ms ease;
+    }
+
+    .chip:hover { border-color: var(--border-strong); color: var(--fg); }
+    .chip svg { width: 11px; height: 11px; opacity: 0.6; }
+
+    /* Avatar */
+    .avatar {
+      width: 28px;
+      height: 28px;
+      border-radius: 999px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border-strong);
+      color: var(--fg);
+      font-size: 11px;
+      font-weight: 600;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    .thumb {
+      width: 32px;
+      height: 32px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      display: grid;
+      place-items: center;
+      overflow: hidden;
+      flex-shrink: 0;
+      color: var(--fg-muted);
+    }
+
+    .thumb img { width: 100%; height: 100%; object-fit: cover; }
+
+    /* Split Mailbox */
+    .mail-split {
+      display: grid;
+      grid-template-columns: 340px minmax(0, 1fr);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-xs), var(--card-highlight);
+      overflow: hidden;
+      min-height: 540px;
+    }
+
+    .mail-list {
+      border-right: 1px solid var(--border);
+      overflow-y: auto;
+      max-height: 640px;
+    }
+
+    .mail-item {
+      padding: 13px 15px;
+      border-bottom: 1px solid var(--border);
+      cursor: pointer;
+      transition: background 100ms ease;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .mail-item:hover { background: var(--surface-hover); }
+    .mail-item.active { background: var(--surface-active); }
+
+    .mail-item-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .mail-subject { font-weight: 560; font-size: 13px; color: var(--fg); }
+    .mail-snippet { font-size: 12px; color: var(--fg-muted); }
+
+    .mail-reader {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .mail-reader-head {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .mail-meta-grid {
+      display: grid;
+      grid-template-columns: 64px minmax(0, 1fr);
+      gap: 4px 10px;
+      font-size: 12.5px;
+    }
+
+    .mail-body-wrap {
+      padding: 18px 20px;
+      flex: 1;
+    }
+
+    .mail-iframe {
+      width: 100%;
+      min-height: 360px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #ffffff;
+    }
+
+    /* Slide-over Inspector Drawer */
+    .drawer-backdrop {
+      position: fixed;
+      inset: 0;
+      background: var(--scrim);
+      z-index: 50;
+      display: flex;
+      justify-content: flex-end;
+      animation: fadeIn 160ms ease;
+    }
+
+    .drawer {
+      width: min(520px, 100vw);
+      height: 100vh;
+      background: var(--surface);
+      border-left: 1px solid var(--border-strong);
+      box-shadow: var(--shadow-lg);
+      display: flex;
+      flex-direction: column;
+      animation: slideIn 220ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes slideIn { from { transform: translateX(28px); opacity: 0.6; } to { transform: translateX(0); opacity: 1; } }
+
+    .drawer-head {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .drawer-foot {
+      padding: 12px 20px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--surface-subtle);
+    }
+
+    .kv-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .kv-box {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 11px;
+    }
+
+    .kv-label { font-size: 11px; color: var(--fg-muted); margin-bottom: 2px; }
+    .kv-val { font-size: 12.5px; font-weight: 520; color: var(--fg); word-break: break-all; }
+
+    .code-block {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 12px 14px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.6;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      margin: 0;
+    }
+
+    .err-callout {
+      background: var(--danger-soft);
+      border: 1px solid var(--danger-border);
+      color: var(--danger);
+      border-radius: 9px;
+      padding: 11px 13px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .jk { color: var(--json-key); }
+    .js { color: var(--json-str); }
+    .jn { color: var(--json-num); }
+    .jb { color: var(--json-bool); }
+
+    .preview-frame {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      display: grid;
+      place-items: center;
+      max-height: 260px;
+      overflow: hidden;
+    }
+
+    .preview-frame img { max-width: 100%; max-height: 234px; border-radius: 6px; object-fit: contain; }
+
+    /* Command Palette */
+    .cmd-backdrop {
+      position: fixed;
+      inset: 0;
+      background: var(--scrim);
+      z-index: 60;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      padding-top: 14vh;
+      animation: fadeIn 120ms ease;
+    }
+
+    .cmd-dialog {
+      width: min(520px, 92vw);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      box-shadow: var(--shadow-lg);
+      overflow: hidden;
+    }
+
+    .cmd-input-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 15px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .cmd-input-wrap svg { width: 16px; height: 16px; color: var(--fg-muted); flex-shrink: 0; }
+
+    .cmd-input {
+      flex: 1;
+      border: 0;
+      outline: none;
+      background: transparent;
+      color: var(--fg);
+      font: inherit;
+      font-size: 14px;
+    }
+
+    .cmd-list {
+      max-height: 320px;
+      overflow-y: auto;
+      padding: 6px;
+    }
+
+    .cmd-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 0;
+      background: transparent;
+      color: var(--fg);
+      font: inherit;
+      font-size: 13px;
+      cursor: pointer;
+      text-align: left;
+    }
+
+    .cmd-row.selected, .cmd-row:hover { background: var(--surface-active); }
+    .cmd-row svg { width: 15px; height: 15px; color: var(--fg-muted); flex-shrink: 0; }
+    .cmd-row-hint { margin-left: auto; font-size: 11.5px; color: var(--fg-muted); }
+
+    /* Toasts */
+    .toasts {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      z-index: 80;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      pointer-events: none;
+    }
+
+    .toast {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      box-shadow: var(--shadow-lg);
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--fg);
+      animation: toastIn 200ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    @keyframes toastIn { from { transform: translateY(10px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+
+    /* Empty state */
+    .empty {
+      padding: 48px 24px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .empty-icon {
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      display: grid;
+      place-items: center;
+      color: var(--fg-muted);
+      margin-bottom: 4px;
+    }
+
+    .empty-title { font-size: 13.5px; font-weight: 580; color: var(--fg); }
+    .empty-sub { font-size: 12.5px; color: var(--fg-muted); max-width: 320px; }
+
+    /* Sign-in screen */
+    .auth-screen {
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+    }
+
+    .auth-card {
+      width: min(380px, 100%);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      padding: 28px;
+      box-shadow: var(--shadow-lg), var(--card-highlight);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .field-label { display: block; font-size: 12px; font-weight: 540; color: var(--fg-secondary); margin-bottom: 6px; }
+
+    .text-input {
+      width: 100%;
+      height: 36px;
+      padding: 0 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg);
+      color: var(--fg);
+      font: inherit;
+      outline: none;
+    }
+
+    .text-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+
+    /* Responsive */
+    @media (max-width: 980px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .split-grid { grid-template-columns: 1fr; }
+      .mail-split { grid-template-columns: 1fr; }
+      .mail-list { border-right: 0; border-bottom: 1px solid var(--border); max-height: 260px; }
+    }
+
+    @media (max-width: 820px) {
+      .shell { grid-template-columns: 1fr; }
+      .sidebar {
+        position: fixed;
+        left: 0;
+        top: 0;
+        bottom: 0;
+        width: 260px;
+        transform: translateX(-100%);
+        transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
       }
+      .sidebar.open { transform: translateX(0); box-shadow: var(--shadow-lg); }
+      .mobile-menu-btn { display: grid; }
+      .topbar { padding: 0 16px; }
+      .content { padding: 18px 16px 48px; }
     }
-    * { box-sizing: border-box; }
-    body { margin: 0; font-size: 14px; line-height: 1.45; }
-    header { max-width: 1000px; margin: 0 auto; padding: 16px; display: flex; gap: 16px; align-items: center; border-bottom: 1px solid var(--border); }
-    header strong { color: var(--accent); font-size: 16px; margin-right: auto; }
-    nav { display: flex; gap: 6px; flex-wrap: wrap; }
-    nav button { background: transparent; color: var(--muted); border: 1px solid transparent; padding: 6px 10px; border-radius: 6px; cursor: pointer; font: inherit; }
-    nav button.active { color: var(--fg); border-color: var(--border); background: var(--card); font-weight: 600; }
-    main { max-width: 1000px; margin: 0 auto; padding: 20px 16px 64px; }
-    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 18px; }
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
-    .card .label { color: var(--muted); font-size: 12px; }
-    .card .val { font-size: 22px; font-weight: 700; margin-top: 2px; }
-    .card .val.danger { color: var(--danger); }
-    table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
-    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
-    th { font-size: 12px; color: var(--muted); font-weight: 600; }
-    tr:last-child td { border-bottom: 0; }
-    .row { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
-    button.btn { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; font: inherit; }
-    button.btn.sec { background: transparent; color: var(--fg); border: 1px solid var(--border); }
-    button.btn.danger { background: transparent; color: var(--danger); border: 1px solid var(--border); }
-    button:disabled { opacity: .5; cursor: default; }
-    input, select { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; }
-    .pill { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--border); }
-    .pill.dead, .pill.failed { color: var(--danger); border-color: var(--danger); }
-    .pill.running, .pill.queued { color: var(--warn); border-color: var(--warn); }
-    .muted { color: var(--muted); }
-    .err { color: var(--danger); }
-    pre { margin: 6px 0 0; padding: 8px; background: var(--bg); border-radius: 6px; overflow-x: auto; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
-    .login { max-width: 360px; margin: 60px auto; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 20px; display: grid; gap: 10px; }
   </style>
 </head>
 <body>
-  <header>
-    <strong>northstack ops</strong>
-    <nav id="nav"></nav>
-    <button class="btn sec" id="refresh-btn">Refresh</button>
-  </header>
-  <main id="app"><p class="muted">Loading…</p></main>
-  <script>
-    const TABS = [
-      ["overview", "Overview"],
-      ["jobs", "Jobs"],
-      ["cron", "Cron"],
-      ["users", "Users & Orgs"],
-      ["emails", "Mailbox"],
-      ["backups", "Backups"],
-    ];
-    let tab = "overview";
-    let jobStatus = "all";
+  <div id="root"></div>
+  <div class="toasts" id="toasts"></div>
 
+  <script>
+    // --- Icons (crisp 1.75px stroke, zero external deps) ---
+    const ICONS = {
+      logo: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3L4 19h16L12 3z"/></svg>',
+      overview: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>',
+      jobs: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h10"/><circle cx="19" cy="18" r="2"/></svg>',
+      cron: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+      users: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+      files: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>',
+      emails: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg>',
+      backups: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>',
+      search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+      refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>',
+      play: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>',
+      copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+      check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
+      x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>',
+      trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>',
+      rotate: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>',
+      download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+      sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>',
+      moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>',
+      monitor: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>',
+      menu: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>',
+      alert: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>',
+    };
+
+    const NAV_GROUPS = [
+      {
+        label: "Monitor",
+        items: [
+          { id: "overview", label: "Overview", icon: "overview" },
+          { id: "jobs", label: "Jobs", icon: "jobs" },
+          { id: "cron", label: "Cron", icon: "cron" },
+        ],
+      },
+      {
+        label: "Data",
+        items: [
+          { id: "users", label: "Users & Orgs", icon: "users" },
+          { id: "files", label: "Files", icon: "files" },
+          { id: "emails", label: "Mailbox", icon: "emails" },
+        ],
+      },
+      {
+        label: "System",
+        items: [
+          { id: "backups", label: "Backups", icon: "backups" },
+        ],
+      },
+    ];
+
+    const state = {
+      tab: "overview",
+      overview: null,
+      jobStatus: "all",
+      jobSearch: "",
+      usersSub: "users",
+      usersSearch: "",
+      filesFilter: "all",
+      filesSearch: "",
+      mailSearch: "",
+      selectedEmailId: null,
+      mailMode: "html",
+      live: true,
+      theme: localStorage.getItem("ns_admin_theme") || "system",
+      mobileNavOpen: false,
+      refreshing: false,
+      drawer: null, // { type, data }
+      cmdOpen: false,
+      cmdQuery: "",
+      cmdIdx: 0,
+      unauthed: false,
+    };
+
+    // --- Theme ---
+    const mediaDark = window.matchMedia("(prefers-color-scheme: dark)");
+    function applyTheme() {
+      const dark = state.theme === "dark" || (state.theme === "system" && mediaDark.matches);
+      document.documentElement.dataset.theme = dark ? "dark" : "light";
+    }
+    applyTheme();
+    mediaDark.addEventListener("change", () => { if (state.theme === "system") applyTheme(); });
+
+    function setTheme(t) {
+      state.theme = t;
+      localStorage.setItem("ns_admin_theme", t);
+      applyTheme();
+      renderShellChrome();
+    }
+
+    // --- DOM helpers ---
     function el(tag, attrs = {}, ...children) {
       const n = document.createElement(tag);
       for (const [k, v] of Object.entries(attrs)) {
+        if (v === undefined || v === null || v === false) continue;
         if (k === "class") n.className = v;
+        else if (k === "html") n.innerHTML = v; // only used for static ICONS SVGs
         else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
-        else if (v !== undefined && v !== null) n.setAttribute(k, v);
+        else n.setAttribute(k, v === true ? "" : String(v));
       }
-      for (const c of children.flat()) {
+      for (const c of children.flat(Infinity)) {
         if (c === null || c === undefined || c === false) continue;
         n.append(c instanceof Node ? c : document.createTextNode(String(c)));
       }
       return n;
     }
 
+    function icon(name) {
+      const s = document.createElement("span");
+      s.style.display = "inline-flex";
+      s.style.alignItems = "center";
+      s.innerHTML = ICONS[name] || "";
+      return s.firstElementChild || s;
+    }
+
+    // --- Formatters ---
+    function wrapEmailHtml(html) {
+      return `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;padding:20px 24px;font-family:-apple-system,BlinkMacSystemFont,"Inter",sans-serif;font-size:14px;line-height:1.6;color:#18181b;background:#fff}a{color:#2563eb}h1,h2,h3{letter-spacing:-0.02em;margin-top:0}</style></head><body>${html}</body></html>`;
+    }
+
+    function fmtBytes(n) {
+      if (n == null) return "0 B";
+      if (n < 1024) return `${n} B`;
+      if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+      if (n < 1073741824) return `${(n / 1048576).toFixed(2)} MB`;
+      return `${(n / 1073741824).toFixed(2)} GB`;
+    }
+
+    function fmtUptime(secs) {
+      if (secs < 60) return `${secs}s`;
+      if (secs < 3600) return `${Math.floor(secs / 60)}m ${secs % 60}s`;
+      const h = Math.floor(secs / 3600);
+      const m = Math.floor((secs % 3600) / 60);
+      return `${h}h ${m}m`;
+    }
+
+    function fmtRel(iso) {
+      if (!iso) return "—";
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return iso;
+      const diff = (d.getTime() - Date.now()) / 1000;
+      const abs = Math.abs(diff);
+      const suffix = diff < 0 ? "ago" : "";
+      const prefix = diff > 0 ? "in " : "";
+      if (abs < 45) return diff < 0 ? "just now" : "in <1m";
+      if (abs < 3600) return `${prefix}${Math.round(abs / 60)}m${suffix ? " " + suffix : ""}`;
+      if (abs < 86400) {
+        const h = Math.floor(abs / 3600);
+        const m = Math.floor((abs % 3600) / 60);
+        return diff > 0 && m > 0 ? `in ${h}h ${m}m` : `${prefix}${h}h${suffix ? " " + suffix : ""}`;
+      }
+      const days = Math.round(abs / 86400);
+      return `${prefix}${days}d${suffix ? " " + suffix : ""}`;
+    }
+
+    function fmtExact(iso) {
+      if (!iso) return "—";
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return iso;
+      return d.toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC");
+    }
+
+    function humanCron(expr) {
+      const p = String(expr || "").trim().split(/\s+/);
+      if (p.length !== 6) return expr;
+      const [sec, min, hr, dom, mon, dow] = p;
+      const pad = (x) => String(x).padStart(2, "0");
+      if (dom === "*" && mon === "*" && dow === "*") {
+        if (hr === "*" && min === "*" && sec.startsWith("*/")) return `Every ${sec.slice(2)}s`;
+        if (hr === "*" && min.startsWith("*/") && sec === "0") return `Every ${min.slice(2)} min`;
+        if (hr === "*" && /^\d+$/.test(min) && sec === "0") return `Hourly at :${pad(min)} UTC`;
+        if (/^\d+$/.test(hr) && /^\d+$/.test(min) && sec === "0") return `Daily at ${pad(hr)}:${pad(min)} UTC`;
+      }
+      return expr;
+    }
+
+    function initials(name, email) {
+      const src = (name || email || "?").trim();
+      const parts = src.split(/[\s@._-]+/).filter(Boolean);
+      return ((parts[0]?.[0] || "") + (parts[1]?.[0] || parts[0]?.[1] || "")).toUpperCase();
+    }
+
+    function shortId(id) {
+      const s = String(id);
+      return s.length > 13 ? `${s.slice(0, 8)}…${s.slice(-4)}` : s;
+    }
+
+    function copyText(text, label = "Copied to clipboard") {
+      navigator.clipboard?.writeText(String(text)).then(
+        () => toast(label, "ok"),
+        () => toast("Could not copy", "danger"),
+      );
+    }
+
+    function copyChip(value, display) {
+      return el("button", {
+        class: "chip",
+        type: "button",
+        title: `Copy ${value}`,
+        onclick: (e) => { e.stopPropagation(); copyText(value, `Copied ${display || value}`); },
+      }, display || value, icon("copy"));
+    }
+
+    function pill(status, label) {
+      const s = String(status || "").toLowerCase();
+      return el("span", { class: `pill ${s}` },
+        el("span", { class: s === "running" ? "pulse-dot blue" : "dot" }),
+        label || status,
+      );
+    }
+
+    // Syntax-highlighted JSON node (safe DOM nodes, zero innerHTML)
+    function renderJsonPre(raw) {
+      let formatted = raw;
+      try { formatted = JSON.stringify(JSON.parse(raw), null, 2); } catch {}
+      const pre = el("pre", { class: "code-block" });
+      const re = /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+      let last = 0;
+      let m;
+      while ((m = re.exec(formatted)) !== null) {
+        if (m.index > last) pre.append(document.createTextNode(formatted.slice(last, m.index)));
+        let cls = "jn";
+        if (m[1]) cls = m[2] ? "jk" : "js";
+        else if (m[3]) cls = "jb";
+        if (m[2]) {
+          pre.append(el("span", { class: "jk" }, m[1]), document.createTextNode(m[2]));
+        } else {
+          pre.append(el("span", { class: cls }, m[0]));
+        }
+        last = re.lastIndex;
+      }
+      if (last < formatted.length) pre.append(document.createTextNode(formatted.slice(last)));
+      return pre;
+    }
+
+    // --- Toast ---
+    function toast(message, tone = "ok") {
+      const box = document.getElementById("toasts");
+      const dot = el("span", {
+        class: "pulse-dot",
+        style: `background: var(--${tone === "danger" ? "danger" : tone === "warn" ? "warn" : "ok"})`,
+      });
+      const node = el("div", { class: "toast" }, dot, message);
+      box.append(node);
+      setTimeout(() => {
+        node.style.opacity = "0";
+        node.style.transform = "translateY(6px)";
+        node.style.transition = "all 180ms ease";
+        setTimeout(() => node.remove(), 200);
+      }, 2800);
+    }
+
+    // --- API ---
     async function api(path, opts = {}) {
       const res = await fetch(`/_admin/api${path}`, {
         method: opts.method || "GET",
@@ -94,188 +1511,1196 @@
       return data;
     }
 
-    function fmtBytes(n) {
-      if (n < 1024) return `${n} B`;
-      if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
-      return `${(n / 1048576).toFixed(2)} MB`;
+    // --- Shell Rendering ---
+    function buildShell() {
+      const root = document.getElementById("root");
+      root.replaceChildren(
+        el("div", { class: "shell" },
+          el("aside", { class: "sidebar", id: "sidebar" }),
+          el("div", { class: "main-col" },
+            el("header", { class: "topbar", id: "topbar" }),
+            el("main", { class: "content", id: "content" }),
+          ),
+        ),
+        el("div", { id: "overlay-root" }),
+      );
+      renderShellChrome();
     }
 
-    function renderNav() {
-      const nav = document.getElementById("nav");
-      nav.replaceChildren(...TABS.map(([id, label]) =>
-        el("button", { class: tab === id ? "active" : "", onclick: () => { tab = id; render(); } }, label)
-      ));
+    function badgeFor(id) {
+      const ov = state.overview;
+      if (!ov) return null;
+      if (id === "jobs") {
+        if (ov.jobCounts.dead > 0) return el("span", { class: "nav-badge alert" }, ov.jobCounts.dead);
+        const active = ov.jobCounts.queued + ov.jobCounts.running;
+        return active > 0 ? el("span", { class: "nav-badge" }, active) : null;
+      }
+      if (id === "cron") return ov.cronNames.length ? el("span", { class: "nav-badge" }, ov.cronNames.length) : null;
+      if (id === "users") return ov.usersCount ? el("span", { class: "nav-badge" }, ov.usersCount) : null;
+      if (id === "files") return ov.filesCount ? el("span", { class: "nav-badge" }, ov.filesCount) : null;
+      if (id === "emails") return ov.emailsCount ? el("span", { class: "nav-badge" }, ov.emailsCount) : null;
+      if (id === "backups") return ov.backupsCount ? el("span", { class: "nav-badge" }, ov.backupsCount) : null;
+      return null;
     }
 
+    function renderShellChrome() {
+      const sb = document.getElementById("sidebar");
+      if (!sb) return;
+      sb.className = `sidebar${state.mobileNavOpen ? " open" : ""}`;
+      sb.replaceChildren(
+        el("div", { class: "brand" },
+          el("div", { class: "brand-mark" }, icon("logo")),
+          el("span", { class: "brand-name" }, "Northstack"),
+          el("span", { class: "brand-tag" }, "Ops"),
+        ),
+        el("button", {
+          class: "cmd-trigger",
+          type: "button",
+          onclick: openCmd,
+        }, icon("search"), "Search or jump…", el("span", { class: "kbd" }, "⌘K")),
+        el("div", { class: "nav-scroll" },
+          NAV_GROUPS.map((g) => el("div", {},
+            el("div", { class: "nav-group-label" }, g.label),
+            el("div", { class: "nav-list" },
+              g.items.map((item) => el("button", {
+                class: `nav-item${state.tab === item.id ? " active" : ""}`,
+                type: "button",
+                onclick: () => switchTab(item.id),
+              }, icon(item.icon), item.label, badgeFor(item.id))),
+            ),
+          )),
+        ),
+        el("div", { class: "sidebar-footer" },
+          el("button", {
+            class: "live-toggle",
+            type: "button",
+            onclick: () => { state.live = !state.live; renderShellChrome(); toast(state.live ? "Live polling enabled (5s)" : "Live polling paused"); },
+          },
+            el("span", { class: `pulse-dot${state.live ? " on" : ""}` }),
+            el("span", {}, state.live ? "Live · 5s" : "Live paused"),
+            el("span", { class: "muted", style: "margin-left:auto;font-size:11px" }, state.live ? "On" : "Off"),
+          ),
+          el("div", { class: "theme-seg", role: "group", "aria-label": "Theme" },
+            [
+              ["system", "monitor", "System theme"],
+              ["light", "sun", "Light theme"],
+              ["dark", "moon", "Dark theme"],
+            ].map(([val, ic, title]) => el("button", {
+              class: state.theme === val ? "active" : "",
+              type: "button",
+              title,
+              onclick: () => setTheme(val),
+            }, icon(ic))),
+          ),
+        ),
+      );
+
+      renderTopbar();
+    }
+
+    function renderTopbar(extraActions = []) {
+      const tb = document.getElementById("topbar");
+      if (!tb) return;
+      const meta = {
+        overview: ["Overview", state.overview ? `SQLite ${state.overview.journalMode.toUpperCase()} · Uptime ${fmtUptime(state.overview.uptimeSecs)}` : "System health & live telemetry"],
+        jobs: ["Jobs", "Background queue, retries, and dead-letter inspection"],
+        cron: ["Cron", "Recurring UTC schedules and manual triggers"],
+        users: ["Users & Orgs", "Accounts, organizations, and memberships"],
+        files: ["Files", "Flat UUID-addressed blobs in northstack_files"],
+        emails: ["Mailbox", "Captured transactional emails and previews"],
+        backups: ["Backups", "Live SQLite VACUUM INTO snapshots"],
+      }[state.tab] || ["Ops", ""];
+
+      tb.replaceChildren(
+        el("button", {
+          class: "mobile-menu-btn",
+          type: "button",
+          onclick: () => { state.mobileNavOpen = !state.mobileNavOpen; renderShellChrome(); },
+        }, icon("menu")),
+        el("div", { class: "topbar-title-wrap" },
+          el("h1", { class: "topbar-title" }, meta[0]),
+          el("span", { class: "topbar-sub" }, meta[1]),
+        ),
+        el("div", { class: "topbar-actions" },
+          extraActions,
+          el("button", {
+            class: `btn btn-secondary btn-icon${state.refreshing ? " spin" : ""}`,
+            type: "button",
+            title: "Refresh (R)",
+            onclick: () => loadCurrent({ manual: true }),
+          }, icon("refresh")),
+        ),
+      );
+    }
+
+    function switchTab(id) {
+      state.tab = id;
+      state.mobileNavOpen = false;
+      renderShellChrome();
+      loadCurrent();
+    }
+
+    // --- Sign-in Screen ---
     function renderLogin(msg) {
-      const app = document.getElementById("app");
-      const input = el("input", { type: "password", placeholder: "ADMIN_TOKEN", autofocus: "true" });
-      const err = el("p", { class: "err" }, msg || "");
+      state.unauthed = true;
+      const root = document.getElementById("root");
+      const input = el("input", {
+        class: "text-input",
+        type: "password",
+        placeholder: "Enter ADMIN_TOKEN",
+        autocomplete: "current-password",
+        autofocus: true,
+      });
+      const errBox = el("div", { class: "err-callout", style: msg ? "" : "display:none" }, msg || "");
+      const submitBtn = el("button", { class: "btn btn-primary", type: "submit", style: "width:100%;height:36px" }, "Continue to Ops");
+
       const form = el("form", {
-        class: "login",
+        class: "auth-card",
         onsubmit: async (e) => {
           e.preventDefault();
-          err.textContent = "";
+          errBox.style.display = "none";
+          submitBtn.disabled = true;
           try {
             await api("/login", { method: "POST", body: { token: input.value } });
-            render();
+            state.unauthed = false;
+            buildShell();
+            await loadCurrent();
           } catch (ex) {
-            err.textContent = ex.message;
+            errBox.textContent = ex.message;
+            errBox.style.display = "block";
+          } finally {
+            submitBtn.disabled = false;
           }
         },
       },
-        el("h2", { style: "margin:0" }, "Admin sign in"),
-        el("p", { class: "muted", style: "margin:0" }, "Enter ADMIN_TOKEN or sign in with an authorized account."),
-        input,
-        el("button", { class: "btn", type: "submit" }, "Sign in"),
-        err,
+        el("div", { style: "display:flex;align-items:center;gap:10px" },
+          el("div", { class: "brand-mark", style: "width:30px;height:30px;border-radius:8px" }, icon("logo")),
+          el("div", {},
+            el("div", { style: "font-weight:650;font-size:15px;letter-spacing:-0.02em" }, "Northstack Ops"),
+            el("div", { class: "muted", style: "font-size:12px" }, "Protected administration console"),
+          ),
+        ),
+        el("div", {},
+          el("label", { class: "field-label" }, "Admin token"),
+          input,
+        ),
+        errBox,
+        submitBtn,
+        el("p", { class: "muted", style: "margin:0;font-size:12px;text-align:center" },
+          "Sign in with ADMIN_TOKEN or an authorized app account.",
+        ),
       );
-      app.replaceChildren(form);
+      root.replaceChildren(el("div", { class: "auth-screen" }, form));
     }
 
-    async function render() {
-      renderNav();
-      const app = document.getElementById("app");
-      try {
-        if (tab === "overview") {
-          const d = await api("/overview");
-          const cards = el("div", { class: "cards" },
-            card("DB size", fmtBytes(d.dbSizeBytes)),
-            card("Journal", d.journalMode),
-            card("Jobs queued", d.jobCounts.queued),
-            card("Jobs running", d.jobCounts.running),
-            card("Jobs dead", d.jobCounts.dead, d.jobCounts.dead > 0 ? "danger" : ""),
-            card("Users", d.usersCount),
-            card("Orgs", d.orgsCount),
-            card("Mailbox", d.emailsCount),
-            card("Backups", d.backupsCount),
-          );
-          app.replaceChildren(cards);
-        } else if (tab === "jobs") {
-          const jobs = await api(`/jobs?status=${encodeURIComponent(jobStatus)}`);
-          const sel = el("select", {
-            onchange: (e) => { jobStatus = e.target.value; render(); },
-          }, ...["all", "dead", "queued", "running", "done"].map((s) => {
-            const o = el("option", { value: s }, s);
-            if (s === jobStatus) o.selected = true;
-            return o;
-          }));
-          const toolbar = el("div", { class: "row" },
-            el("span", { class: "muted" }, "Status:"), sel,
-            el("button", {
-              class: "btn sec",
-              onclick: async () => { await api("/jobs/retry-dead", { method: "POST" }); render(); },
-            }, "Retry all dead"),
-          );
-          const rows = jobs.map((j) => el("tr", {},
-            el("td", {}, j.id),
-            el("td", {}, el("strong", {}, j.kind), el("pre", {}, j.payload)),
-            el("td", {}, el("span", { class: `pill ${j.status}` }, j.status)),
-            el("td", {}, `${j.attempts}/${j.maxAttempts}`),
-            el("td", {}, j.lastError ? el("span", { class: "err" }, j.lastError) : el("span", { class: "muted" }, "—")),
-            el("td", {}, el("div", { class: "row", style: "margin:0" },
-              j.status !== "running" && el("button", {
-                class: "btn sec",
-                onclick: async () => { await api(`/jobs/${j.id}/retry`, { method: "POST" }); render(); },
-              }, "Retry"),
-              el("button", {
-                class: "btn danger",
-                onclick: async () => { await api(`/jobs/${j.id}/delete`, { method: "POST" }); render(); },
-              }, "Delete"),
-            )),
-          ));
-          app.replaceChildren(toolbar, jobs.length ? el("table", {},
-            el("thead", {}, el("tr", {}, el("th", {}, "ID"), el("th", {}, "Kind & Payload"), el("th", {}, "Status"), el("th", {}, "Attempts"), el("th", {}, "Last error"), el("th", {}, "Actions"))),
-            el("tbody", {}, rows),
-          ) : el("p", { class: "muted" }, "No jobs found."));
-        } else if (tab === "cron") {
-          const names = await api("/cron");
-          const msg = el("p", { class: "muted" });
-          const rows = names.map((name) => el("tr", {},
-            el("td", {}, el("strong", {}, name)),
-            el("td", {}, el("button", {
-              class: "btn sec",
+    // --- Overlays (Drawers & Command Palette) ---
+    function closeOverlays() {
+      state.drawer = null;
+      state.cmdOpen = false;
+      renderOverlays();
+    }
+
+    function openDrawer(type, data) {
+      state.drawer = { type, data };
+      renderOverlays();
+    }
+
+    function openCmd() {
+      state.cmdOpen = true;
+      state.cmdQuery = "";
+      state.cmdIdx = 0;
+      renderOverlays();
+      setTimeout(() => document.getElementById("cmd-input")?.focus(), 10);
+    }
+
+    function cmdEntries() {
+      const items = [
+        { label: "Go to Overview", hint: "G O", icon: "overview", run: () => switchTab("overview") },
+        { label: "Go to Jobs", hint: "G J", icon: "jobs", run: () => switchTab("jobs") },
+        { label: "Go to Dead Jobs", hint: "Filter", icon: "alert", run: () => { state.jobStatus = "dead"; switchTab("jobs"); } },
+        { label: "Go to Cron", hint: "G C", icon: "cron", run: () => switchTab("cron") },
+        { label: "Go to Users & Orgs", hint: "G U", icon: "users", run: () => switchTab("users") },
+        { label: "Go to Files", hint: "G F", icon: "files", run: () => switchTab("files") },
+        { label: "Go to Mailbox", hint: "G M", icon: "emails", run: () => switchTab("emails") },
+        { label: "Go to Backups", hint: "G B", icon: "backups", run: () => switchTab("backups") },
+        { label: "Retry all dead jobs", hint: "Action", icon: "rotate", run: () => doRetryAllDead() },
+        { label: "Take database backup snapshot", hint: "Action", icon: "backups", run: () => doRunBackup() },
+        { label: state.live ? "Pause live polling" : "Enable live polling", hint: "Toggle", icon: "refresh", run: () => { state.live = !state.live; renderShellChrome(); } },
+        { label: "Switch to Light theme", hint: "Theme", icon: "sun", run: () => setTheme("light") },
+        { label: "Switch to Dark theme", hint: "Theme", icon: "moon", run: () => setTheme("dark") },
+        { label: "Use System theme", hint: "Theme", icon: "monitor", run: () => setTheme("system") },
+      ];
+      const q = state.cmdQuery.trim().toLowerCase();
+      return q ? items.filter((i) => i.label.toLowerCase().includes(q) || i.hint.toLowerCase().includes(q)) : items;
+    }
+
+    function renderOverlays() {
+      const root = document.getElementById("overlay-root");
+      if (!root) return;
+      const nodes = [];
+
+      if (state.drawer) {
+        const { type, data } = state.drawer;
+        let headTitle = "";
+        let headSub = "";
+        let bodyNodes = [];
+        let footNodes = [];
+
+        if (type === "job") {
+          const j = data;
+          headTitle = j.kind;
+          headSub = `Job #${j.id}`;
+          bodyNodes = [
+            el("div", { style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap" },
+              pill(j.status),
+              copyChip(String(j.id), `#${j.id}`),
+              el("span", { class: "muted num", style: "font-size:12px;margin-left:auto" }, `Attempts ${j.attempts}/${j.maxAttempts}`),
+            ),
+            j.lastError ? el("div", {},
+              el("div", { class: "field-label" }, "Last error"),
+              el("div", { class: "err-callout" }, j.lastError),
+            ) : null,
+            el("div", { class: "kv-grid" },
+              kv("Created", fmtRel(j.createdAt), fmtExact(j.createdAt)),
+              kv("Scheduled", fmtRel(j.runAt), fmtExact(j.runAt)),
+              kv("Finished", j.finishedAt ? fmtRel(j.finishedAt) : "—", j.finishedAt ? fmtExact(j.finishedAt) : ""),
+              kv("Attempts", `${j.attempts} of ${j.maxAttempts}`),
+            ),
+            el("div", {},
+              el("div", { style: "display:flex;align-items:center;justify-content:space-between;margin-bottom:6px" },
+                el("span", { class: "field-label", style: "margin:0" }, "JSON payload"),
+                el("button", { class: "btn btn-ghost btn-sm", type: "button", onclick: () => copyText(j.payload, "Copied payload JSON") }, icon("copy"), "Copy"),
+              ),
+              renderJsonPre(j.payload),
+            ),
+          ];
+          footNodes = [
+            j.status !== "running" && el("button", {
+              class: "btn btn-primary",
+              type: "button",
               onclick: async () => {
-                const r = await api(`/cron/${encodeURIComponent(name)}/fire`, { method: "POST" });
-                msg.textContent = r.enqueued ? `Enqueued ${name}` : `${name} was already enqueued for this second`;
+                await api(`/jobs/${j.id}/retry`, { method: "POST" });
+                toast(`Re-queued job #${j.id}`);
+                closeOverlays();
+                loadCurrent();
               },
-            }, "Run now")),
-          ));
-          app.replaceChildren(msg, names.length ? el("table", {},
-            el("thead", {}, el("tr", {}, el("th", {}, "Schedule"), el("th", {}, "Action"))),
-            el("tbody", {}, rows),
-          ) : el("p", { class: "muted" }, "No cron entries registered."));
-        } else if (tab === "users") {
-          const [users, orgs] = await Promise.all([api("/users"), api("/orgs")]);
-          app.replaceChildren(
-            el("h3", {}, `Users (${users.length})`),
-            users.length ? el("table", {},
-              el("thead", {}, el("tr", {}, el("th", {}, "Email"), el("th", {}, "Name"), el("th", {}, "Created"))),
-              el("tbody", {}, users.map((u) => el("tr", {}, el("td", {}, u.email), el("td", {}, u.name || "—"), el("td", {}, u.createdAt)))),
-            ) : el("p", { class: "muted" }, "No users yet."),
-            el("h3", {}, `Organizations (${orgs.length})`),
-            orgs.length ? el("table", {},
-              el("thead", {}, el("tr", {}, el("th", {}, "Name"), el("th", {}, "Slug"), el("th", {}, "Members"), el("th", {}, "Created"))),
-              el("tbody", {}, orgs.map((o) => el("tr", {}, el("td", {}, o.name), el("td", {}, o.slug), el("td", {}, o.memberCount), el("td", {}, o.createdAt)))),
-            ) : el("p", { class: "muted" }, "No organizations yet."),
-          );
-        } else if (tab === "emails") {
-          const emails = await api("/emails");
-          app.replaceChildren(emails.length ? el("table", {},
-            el("thead", {}, el("tr", {}, el("th", {}, "To"), el("th", {}, "Subject & Body"), el("th", {}, "Status"), el("th", {}, "Sent"))),
-            el("tbody", {}, emails.map((m) => el("tr", {},
-              el("td", {}, m.recipient),
-              el("td", {}, el("strong", {}, m.subject), el("pre", {}, m.textBody)),
-              el("td", {}, el("span", { class: "pill" }, m.status)),
-              el("td", {}, m.createdAt),
-            ))),
-          ) : el("p", { class: "muted" }, "No emails captured yet."));
-        } else if (tab === "backups") {
-          const data = await api("/backups");
-          const statusMsg = el("span", { class: "muted" });
-          const bar = el("div", { class: "row" },
+            }, icon("rotate"), "Retry job"),
             el("button", {
-              class: "btn",
-              disabled: !data.enabled ? "true" : undefined,
+              class: "btn btn-danger",
+              type: "button",
+              style: "margin-left:auto",
               onclick: async () => {
-                statusMsg.textContent = "Running backup…";
-                try {
-                  const rec = await api("/backups/run", { method: "POST" });
-                  statusMsg.textContent = `Backed up ${rec.key} (${fmtBytes(rec.sizeBytes)})`;
-                  render();
-                } catch (ex) {
-                  statusMsg.textContent = ex.message;
-                }
+                await api(`/jobs/${j.id}/delete`, { method: "POST" });
+                toast(`Deleted job #${j.id}`, "warn");
+                closeOverlays();
+                loadCurrent();
               },
-            }, "Backup now"),
-            !data.enabled && el("span", { class: "muted" }, "Configure App::backups(...) to enable."),
-            statusMsg,
-          );
-          app.replaceChildren(bar, data.history.length ? el("table", {},
-            el("thead", {}, el("tr", {}, el("th", {}, "Key"), el("th", {}, "Size"), el("th", {}, "Status"), el("th", {}, "Time"))),
-            el("tbody", {}, data.history.map((b) => el("tr", {},
-              el("td", {}, b.key, b.error ? el("div", { class: "err" }, b.error) : null),
-              el("td", {}, fmtBytes(b.sizeBytes)),
-              el("td", {}, el("span", { class: `pill ${b.status}` }, b.status)),
-              el("td", {}, b.createdAt),
-            ))),
-          ) : el("p", { class: "muted" }, "No backups recorded yet."));
+            }, icon("trash"), "Delete"),
+          ];
+        } else if (type === "org") {
+          const { org, members } = data;
+          headTitle = org.name;
+          headSub = `/${org.slug}`;
+          bodyNodes = [
+            el("div", { class: "kv-grid" },
+              kv("Organization ID", shortId(org.id), org.id),
+              kv("Created", fmtRel(org.createdAt), fmtExact(org.createdAt)),
+            ),
+            el("div", {},
+              el("div", { class: "field-label" }, `Members (${members ? members.length : "…"})`),
+              !members
+                ? el("p", { class: "muted" }, "Loading members…")
+                : members.length === 0
+                  ? el("p", { class: "muted" }, "No members in this organization.")
+                  : el("div", { class: "panel" },
+                      members.map((m) => el("div", { class: "list-row", style: "cursor:default" },
+                        el("div", { class: "avatar" }, initials(m.name, m.email)),
+                        el("div", { style: "min-width:0;flex:1" },
+                          el("div", { style: "font-weight:540", class: "truncate" }, m.name || m.email),
+                          el("div", { class: "muted truncate", style: "font-size:12px" }, m.email),
+                        ),
+                        pill(m.role),
+                      )),
+                    ),
+            ),
+          ];
+          footNodes = [
+            el("button", { class: "btn btn-secondary", type: "button", onclick: () => copyText(org.id, "Copied org ID") }, icon("copy"), "Copy org ID"),
+          ];
+        } else if (type === "file") {
+          const f = data;
+          const url = `/files/${encodeURIComponent(f.id)}`;
+          headTitle = f.filename || f.id;
+          headSub = f.contentType;
+          bodyNodes = [
+            f.contentType.startsWith("image/") ? el("div", { class: "preview-frame" },
+              el("img", { src: url, alt: f.filename }),
+            ) : null,
+            el("div", { style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap" },
+              pill(f.public ? "public" : "private", f.public ? "Public" : "Private"),
+              copyChip(f.id, shortId(f.id)),
+              copyChip(url, "Copy URL"),
+            ),
+            el("div", { class: "kv-grid" },
+              kv("Size", fmtBytes(f.sizeBytes)),
+              kv("Content-Type", f.contentType),
+              kv("Uploader", f.uploaderEmail || "System / anonymous"),
+              kv("Organization", f.orgName || "None (B2C / global)"),
+              kv("Uploaded", fmtRel(f.createdAt), fmtExact(f.createdAt)),
+              kv("Blob key", shortId(f.id), f.id),
+            ),
+          ];
+          footNodes = [
+            el("a", { class: "btn btn-primary", href: `${url}?download=1`, target: "_blank", rel: "noopener" }, icon("download"), "Download"),
+            el("button", { class: "btn btn-secondary", type: "button", onclick: () => copyText(f.id, "Copied file UUID") }, icon("copy"), "Copy ID"),
+          ];
         }
+
+        nodes.push(
+          el("div", {
+            class: "drawer-backdrop",
+            onclick: (e) => { if (e.target === e.currentTarget) closeOverlays(); },
+          },
+            el("div", { class: "drawer" },
+              el("div", { class: "drawer-head" },
+                el("div", { style: "min-width:0" },
+                  el("div", { class: "mono truncate", style: "font-size:14px;font-weight:620;color:var(--fg)" }, headTitle),
+                  el("div", { class: "muted", style: "font-size:12px;margin-top:2px" }, headSub),
+                ),
+                el("button", { class: "btn btn-ghost btn-icon btn-sm", type: "button", onclick: closeOverlays }, icon("x")),
+              ),
+              el("div", { class: "drawer-body" }, bodyNodes),
+              footNodes.filter(Boolean).length ? el("div", { class: "drawer-foot" }, footNodes) : null,
+            ),
+          ),
+        );
+      }
+
+      if (state.cmdOpen) {
+        const list = cmdEntries();
+        if (state.cmdIdx >= list.length) state.cmdIdx = Math.max(0, list.length - 1);
+        const inp = el("input", {
+          id: "cmd-input",
+          class: "cmd-input",
+          placeholder: "Type a command or jump to a section…",
+          value: state.cmdQuery,
+          oninput: (e) => { state.cmdQuery = e.target.value; state.cmdIdx = 0; renderCmdList(); },
+          onkeydown: (e) => {
+            const cur = cmdEntries();
+            if (e.key === "ArrowDown") { e.preventDefault(); state.cmdIdx = (state.cmdIdx + 1) % Math.max(1, cur.length); renderCmdList(); }
+            else if (e.key === "ArrowUp") { e.preventDefault(); state.cmdIdx = (state.cmdIdx - 1 + cur.length) % Math.max(1, cur.length); renderCmdList(); }
+            else if (e.key === "Enter" && cur[state.cmdIdx]) { e.preventDefault(); const fn = cur[state.cmdIdx].run; closeOverlays(); fn(); }
+          },
+        });
+        nodes.push(
+          el("div", {
+            class: "cmd-backdrop",
+            onclick: (e) => { if (e.target === e.currentTarget) closeOverlays(); },
+          },
+            el("div", { class: "cmd-dialog" },
+              el("div", { class: "cmd-input-wrap" }, icon("search"), inp, el("span", { class: "kbd" }, "ESC")),
+              el("div", { class: "cmd-list", id: "cmd-list" }),
+            ),
+          ),
+        );
+      }
+
+      root.replaceChildren(...nodes);
+      if (state.cmdOpen) renderCmdList();
+    }
+
+    function renderCmdList() {
+      const box = document.getElementById("cmd-list");
+      if (!box) return;
+      const list = cmdEntries();
+      if (!list.length) {
+        box.replaceChildren(el("div", { class: "muted", style: "padding:18px;text-align:center;font-size:12.5px" }, "No matching commands."));
+        return;
+      }
+      box.replaceChildren(...list.map((item, idx) => el("button", {
+        class: `cmd-row${idx === state.cmdIdx ? " selected" : ""}`,
+        type: "button",
+        onclick: () => { closeOverlays(); item.run(); },
+      }, icon(item.icon), item.label, el("span", { class: "cmd-row-hint" }, item.hint))));
+    }
+
+    function kv(label, val, title) {
+      return el("div", { class: "kv-box", title: title || undefined },
+        el("div", { class: "kv-label" }, label),
+        el("div", { class: "kv-val num" }, val),
+      );
+    }
+
+    function emptyState(ic, title, sub) {
+      return el("div", { class: "empty" },
+        el("div", { class: "empty-icon" }, icon(ic)),
+        el("div", { class: "empty-title" }, title),
+        el("div", { class: "empty-sub" }, sub),
+      );
+    }
+
+    // --- Shared Actions ---
+    async function doRetryAllDead() {
+      try {
+        const r = await api("/jobs/retry-dead", { method: "POST" });
+        toast(r.retried > 0 ? `Re-queued ${r.retried} dead job${r.retried === 1 ? "" : "s"}` : "No dead jobs to retry");
+        await loadCurrent();
       } catch (ex) {
-        if (ex.status === 401) renderLogin();
-        else app.replaceChildren(el("p", { class: "err" }, ex.message));
+        toast(ex.message, "danger");
       }
     }
 
-    function card(label, val, cls = "") {
-      return el("div", { class: "card" },
-        el("div", { class: "label" }, label),
-        el("div", { class: `val ${cls}` }, val),
+    async function doRunBackup() {
+      try {
+        toast("Creating live SQLite snapshot…", "warn");
+        const rec = await api("/backups/run", { method: "POST" });
+        toast(`Snapshot saved · ${fmtBytes(rec.sizeBytes)}`, "ok");
+        await loadCurrent();
+      } catch (ex) {
+        toast(ex.message, "danger");
+      }
+    }
+
+    async function doFireCron(name) {
+      try {
+        const r = await api(`/cron/${encodeURIComponent(name)}/fire`, { method: "POST" });
+        toast(r.enqueued ? `Enqueued ${name}` : `${name} already ran this second`, r.enqueued ? "ok" : "warn");
+        await loadCurrent();
+      } catch (ex) {
+        toast(ex.message, "danger");
+      }
+    }
+
+    // --- Views ---
+    async function loadCurrent(opts = {}) {
+      if (state.unauthed) return;
+      if (opts.manual) { state.refreshing = true; renderTopbar(); }
+      const content = document.getElementById("content");
+      try {
+        // Always keep overview fresh for sidebar badges & topbar uptime
+        const ov = await api("/overview");
+        state.overview = ov;
+        renderShellChrome();
+
+        if (state.tab === "overview") renderOverview(content, ov);
+        else if (state.tab === "jobs") await renderJobs(content, ov);
+        else if (state.tab === "cron") await renderCron(content);
+        else if (state.tab === "users") await renderUsers(content);
+        else if (state.tab === "files") await renderFiles(content);
+        else if (state.tab === "emails") await renderEmails(content);
+        else if (state.tab === "backups") await renderBackups(content);
+      } catch (ex) {
+        if (ex.status === 401) {
+          renderLogin();
+        } else if (content) {
+          content.replaceChildren(el("div", { class: "err-callout" }, ex.message));
+        }
+      } finally {
+        if (opts.manual) {
+          state.refreshing = false;
+          renderTopbar();
+        }
+      }
+    }
+
+    function renderOverview(container, ov) {
+      const totalJobs = ov.jobCounts.queued + ov.jobCounts.running + ov.jobCounts.done + ov.jobCounts.dead;
+      const pct = (n) => totalJobs > 0 ? `${Math.max(n > 0 ? 4 : 0, (n / totalJobs) * 100)}%` : "0%";
+
+      renderTopbar(ov.backupsEnabled ? [
+        el("button", { class: "btn btn-primary", type: "button", onclick: doRunBackup }, icon("backups"), "Take snapshot"),
+      ] : []);
+
+      const banner = ov.jobCounts.dead > 0
+        ? el("div", { class: "banner danger" },
+            icon("alert"),
+            el("div", {},
+              el("span", { class: "banner-text" }, `${ov.jobCounts.dead} dead job${ov.jobCounts.dead === 1 ? "" : "s"} need attention`),
+              el("span", { class: "banner-sub" }, "Inspect errors or re-queue failed work."),
+            ),
+            el("div", { class: "banner-actions" },
+              el("button", { class: "btn btn-secondary btn-sm", type: "button", onclick: () => { state.jobStatus = "dead"; switchTab("jobs"); } }, "Inspect"),
+              el("button", { class: "btn btn-primary btn-sm", type: "button", onclick: doRetryAllDead }, icon("rotate"), "Retry all"),
+            ),
+          )
+        : el("div", { class: "banner ok" },
+            el("span", { class: "pulse-dot on" }),
+            el("div", {},
+              el("span", { class: "banner-text" }, "All systems operational"),
+              el("span", { class: "banner-sub" },
+                ov.lastBackupAt ? `Last backup ${fmtRel(ov.lastBackupAt)} · SQLite ${ov.journalMode.toUpperCase()}` : `SQLite ${ov.journalMode.toUpperCase()} · Zero dead jobs`,
+              ),
+            ),
+          );
+
+      const kpis = el("div", { class: "kpi-grid" },
+        el("button", { class: "kpi-card", type: "button", onclick: () => switchTab("backups") },
+          el("div", { class: "kpi-head" }, "Database", icon("backups")),
+          el("div", { class: "kpi-val" }, fmtBytes(ov.dbSizeBytes)),
+          el("div", { class: "kpi-sub" },
+            el("span", {}, `${ov.journalMode.toUpperCase()} journal`),
+            el("span", {}, "·"),
+            el("span", {}, `${ov.backupsCount} backup${ov.backupsCount === 1 ? "" : "s"}`),
+          ),
+        ),
+        el("button", { class: "kpi-card", type: "button", onclick: () => switchTab("jobs") },
+          el("div", { class: "kpi-head" }, "Job Queue", icon("jobs")),
+          el("div", { class: "kpi-val" }, totalJobs),
+          el("div", { class: "health-bar" },
+            ov.jobCounts.done > 0 && el("span", { class: "hb-done", style: `width:${pct(ov.jobCounts.done)}` }),
+            ov.jobCounts.running > 0 && el("span", { class: "hb-running", style: `width:${pct(ov.jobCounts.running)}` }),
+            ov.jobCounts.queued > 0 && el("span", { class: "hb-queued", style: `width:${pct(ov.jobCounts.queued)}` }),
+            ov.jobCounts.dead > 0 && el("span", { class: "hb-dead", style: `width:${pct(ov.jobCounts.dead)}` }),
+          ),
+          el("div", { class: "kpi-sub" },
+            el("span", {}, `${ov.jobCounts.running} running`),
+            el("span", {}, `${ov.jobCounts.queued} queued`),
+            ov.jobCounts.dead > 0 && el("span", { class: "danger-text" }, `${ov.jobCounts.dead} dead`),
+          ),
+        ),
+        el("button", { class: "kpi-card", type: "button", onclick: () => switchTab("users") },
+          el("div", { class: "kpi-head" }, "Users & Orgs", icon("users")),
+          el("div", { class: "kpi-val" }, ov.usersCount),
+          el("div", { class: "kpi-sub" },
+            el("span", {}, `${ov.orgsCount} organization${ov.orgsCount === 1 ? "" : "s"}`),
+          ),
+        ),
+        el("button", { class: "kpi-card", type: "button", onclick: () => switchTab("files") },
+          el("div", { class: "kpi-head" }, "Files & Mail", icon("files")),
+          el("div", { class: "kpi-val" }, ov.filesCount),
+          el("div", { class: "kpi-sub" },
+            el("span", {}, fmtBytes(ov.filesTotalBytes)),
+            el("span", {}, "·"),
+            el("span", {}, `${ov.emailsCount} email${ov.emailsCount === 1 ? "" : "s"}`),
+          ),
+        ),
+      );
+
+      const recentJobsPanel = el("div", { class: "panel" },
+        el("div", { class: "panel-head" },
+          el("h2", { class: "panel-title" }, "Recent & Attention Jobs"),
+          el("button", { class: "panel-link", type: "button", onclick: () => switchTab("jobs") }, "View all →"),
+        ),
+        ov.recentJobs.length
+          ? ov.recentJobs.map((j) => el("div", {
+              class: "list-row",
+              onclick: () => openDrawer("job", j),
+            },
+              pill(j.status),
+              el("div", { style: "min-width:0;flex:1" },
+                el("div", { class: "mono truncate", style: "font-weight:550;color:var(--fg)" }, j.kind),
+                j.lastError
+                  ? el("div", { class: "danger-text truncate", style: "font-size:12px" }, j.lastError)
+                  : el("div", { class: "muted mono truncate", style: "font-size:11.5px" }, j.payload),
+              ),
+              el("div", { class: "muted num", style: "font-size:12px;text-align:right;flex-shrink:0", title: fmtExact(j.createdAt) },
+                fmtRel(j.createdAt),
+              ),
+            ))
+          : emptyState("jobs", "No jobs yet", "Enqueued background jobs will appear here in real time."),
+      );
+
+      const cronPanel = el("div", { class: "panel" },
+        el("div", { class: "panel-head" },
+          el("h2", { class: "panel-title" }, "Scheduled Cron"),
+          el("button", { class: "panel-link", type: "button", onclick: () => switchTab("cron") }, "Manage →"),
+        ),
+        ov.cronEntries.length
+          ? ov.cronEntries.map((c) => el("div", { class: "list-row", style: "cursor:default" },
+              el("div", { style: "min-width:0;flex:1" },
+                el("div", { class: "mono truncate", style: "font-weight:550;color:var(--fg)" }, c.name),
+                el("div", { class: "muted", style: "font-size:12px" },
+                  `${humanCron(c.expr)} · next ${fmtRel(c.nextRunAt)}`,
+                ),
+              ),
+              el("button", {
+                class: "btn btn-secondary btn-sm",
+                type: "button",
+                onclick: () => doFireCron(c.name),
+              }, icon("play"), "Run"),
+            ))
+          : emptyState("cron", "No cron schedules", "Register schedules via App::cron(...) to see them here."),
+      );
+
+      const quickPanel = el("div", { class: "panel" },
+        el("div", { class: "panel-head" }, el("h2", { class: "panel-title" }, "Shortcuts")),
+        el("div", { style: "padding:12px 14px;display:flex;flex-wrap:wrap;gap:8px" },
+          el("button", { class: "btn btn-secondary btn-sm", type: "button", onclick: () => switchTab("emails") }, icon("emails"), `Mailbox (${ov.emailsCount})`),
+          el("button", { class: "btn btn-secondary btn-sm", type: "button", onclick: () => switchTab("files") }, icon("files"), `Files (${ov.filesCount})`),
+          el("button", { class: "btn btn-secondary btn-sm", type: "button", onclick: () => switchTab("backups") }, icon("backups"), `Backups (${ov.backupsCount})`),
+          el("button", { class: "btn btn-secondary btn-sm", type: "button", onclick: openCmd }, icon("search"), "Command Palette ⌘K"),
+        ),
+      );
+
+      container.replaceChildren(
+        banner,
+        kpis,
+        el("div", { class: "split-grid" }, recentJobsPanel, el("div", { class: "stack" }, cronPanel, quickPanel)),
       );
     }
 
-    document.getElementById("refresh-btn").addEventListener("click", render);
-    render();
+    async function renderJobs(container, ov) {
+      const jobs = await api(`/jobs?status=${encodeURIComponent(state.jobStatus)}`);
+      const counts = ov.jobCounts;
+      const total = counts.queued + counts.running + counts.done + counts.dead;
+
+      renderTopbar([
+        counts.dead > 0 && el("button", { class: "btn btn-primary", type: "button", onclick: doRetryAllDead }, icon("rotate"), `Retry dead (${counts.dead})`),
+      ]);
+
+      const seg = el("div", { class: "segmented" },
+        [
+          ["all", "All", total],
+          ["dead", "Dead", counts.dead],
+          ["running", "Running", counts.running],
+          ["queued", "Queued", counts.queued],
+          ["done", "Done", counts.done],
+        ].map(([val, label, cnt]) => el("button", {
+          class: state.jobStatus === val ? "active" : "",
+          type: "button",
+          onclick: () => { state.jobStatus = val; loadCurrent(); },
+        }, label, el("span", { class: "seg-count" }, cnt))),
+      );
+
+      const searchInput = el("input", {
+        class: "search-input",
+        placeholder: "Filter by kind, #id, payload, or error…",
+        value: state.jobSearch,
+        oninput: (e) => { state.jobSearch = e.target.value; drawTable(); },
+      });
+
+      const tableHost = el("div");
+
+      function drawTable() {
+        const q = state.jobSearch.trim().toLowerCase();
+        const filtered = q
+          ? jobs.filter((j) =>
+              String(j.id).includes(q) ||
+              j.kind.toLowerCase().includes(q) ||
+              j.payload.toLowerCase().includes(q) ||
+              (j.lastError || "").toLowerCase().includes(q))
+          : jobs;
+
+        if (!filtered.length) {
+          tableHost.replaceChildren(el("div", { class: "panel" },
+            emptyState("jobs", "No matching jobs", q ? "Try clearing your search filter." : "No jobs in this queue state."),
+          ));
+          return;
+        }
+
+        tableHost.replaceChildren(el("div", { class: "table-wrap" },
+          el("table", {},
+            el("thead", {}, el("tr", {},
+              el("th", { style: "width:64px" }, "ID"),
+              el("th", {}, "Job & Payload"),
+              el("th", { style: "width:110px" }, "Status"),
+              el("th", { style: "width:84px" }, "Attempts"),
+              el("th", { style: "width:120px" }, "Created"),
+              el("th", { style: "width:130px;text-align:right" }, "Actions"),
+            )),
+            el("tbody", {}, filtered.map((j) => el("tr", {
+              class: "clickable",
+              onclick: () => openDrawer("job", j),
+            },
+              el("td", { class: "mono muted num" }, `#${j.id}`),
+              el("td", { style: "max-width:440px" },
+                el("div", { class: "mono truncate", style: "font-weight:560;color:var(--fg)" }, j.kind),
+                j.lastError
+                  ? el("div", { class: "danger-text truncate", style: "font-size:12px;margin-top:2px" }, j.lastError)
+                  : el("div", { class: "muted mono truncate", style: "font-size:11.5px;margin-top:2px" }, j.payload),
+              ),
+              el("td", {}, pill(j.status)),
+              el("td", { class: "mono num secondary" }, `${j.attempts}/${j.maxAttempts}`),
+              el("td", { class: "muted num", title: fmtExact(j.createdAt), style: "white-space:nowrap" }, fmtRel(j.createdAt)),
+              el("td", { style: "text-align:right;white-space:nowrap" },
+                el("div", { style: "display:inline-flex;gap:5px" },
+                  j.status !== "running" && el("button", {
+                    class: "btn btn-secondary btn-sm",
+                    type: "button",
+                    onclick: async (e) => {
+                      e.stopPropagation();
+                      await api(`/jobs/${j.id}/retry`, { method: "POST" });
+                      toast(`Re-queued job #${j.id}`);
+                      loadCurrent();
+                    },
+                  }, "Retry"),
+                  el("button", {
+                    class: "btn btn-ghost btn-icon btn-sm",
+                    type: "button",
+                    title: "Delete job",
+                    onclick: async (e) => {
+                      e.stopPropagation();
+                      await api(`/jobs/${j.id}/delete`, { method: "POST" });
+                      toast(`Deleted job #${j.id}`, "warn");
+                      loadCurrent();
+                    },
+                  }, icon("trash")),
+                ),
+              ),
+            ))),
+          ),
+        ));
+      }
+
+      drawTable();
+      container.replaceChildren(
+        el("div", { class: "toolbar" }, seg, el("div", { class: "search-box" }, icon("search"), searchInput)),
+        tableHost,
+      );
+    }
+
+    async function renderCron(container) {
+      const entries = await api("/cron/details");
+      renderTopbar();
+
+      if (!entries.length) {
+        container.replaceChildren(el("div", { class: "panel" },
+          emptyState("cron", "No cron schedules registered", "Add schedules in server/src/lib.rs with App::cron(Cron::new().add(...))."),
+        ));
+        return;
+      }
+
+      container.replaceChildren(el("div", { class: "table-wrap" },
+        el("table", {},
+          el("thead", {}, el("tr", {},
+            el("th", {}, "Schedule"),
+            el("th", {}, "Cadence"),
+            el("th", {}, "Job Kind"),
+            el("th", {}, "Next Run"),
+            el("th", { style: "width:120px;text-align:right" }, "Trigger"),
+          )),
+          el("tbody", {}, entries.map((c) => el("tr", {},
+            el("td", { class: "mono", style: "font-weight:580;color:var(--fg)" }, c.name),
+            el("td", {},
+              el("div", { style: "font-weight:500" }, humanCron(c.expr)),
+              el("div", { style: "margin-top:3px" }, copyChip(c.expr)),
+            ),
+            el("td", { class: "mono secondary" }, c.kind),
+            el("td", { title: fmtExact(c.nextRunAt) },
+              el("div", { class: "num", style: "font-weight:520" }, fmtRel(c.nextRunAt)),
+              el("div", { class: "muted mono", style: "font-size:11px" }, fmtExact(c.nextRunAt)),
+            ),
+            el("td", { style: "text-align:right" },
+              el("button", {
+                class: "btn btn-secondary btn-sm",
+                type: "button",
+                onclick: () => doFireCron(c.name),
+              }, icon("play"), "Run now"),
+            ),
+          ))),
+        ),
+      ));
+    }
+
+    async function renderUsers(container) {
+      const [users, orgs] = await Promise.all([api("/users"), api("/orgs")]);
+      renderTopbar();
+
+      const seg = el("div", { class: "segmented" },
+        [
+          ["users", "Users", users.length],
+          ["orgs", "Organizations", orgs.length],
+        ].map(([val, label, cnt]) => el("button", {
+          class: state.usersSub === val ? "active" : "",
+          type: "button",
+          onclick: () => { state.usersSub = val; drawBody(); seg.querySelectorAll("button").forEach((b, i) => b.classList.toggle("active", (i === 0 ? "users" : "orgs") === state.usersSub)); },
+        }, label, el("span", { class: "seg-count" }, cnt))),
+      );
+
+      const searchInput = el("input", {
+        class: "search-input",
+        placeholder: "Search by name, email, slug, or ID…",
+        value: state.usersSearch,
+        oninput: (e) => { state.usersSearch = e.target.value; drawBody(); },
+      });
+
+      const host = el("div");
+
+      function drawBody() {
+        const q = state.usersSearch.trim().toLowerCase();
+        if (state.usersSub === "users") {
+          const list = q
+            ? users.filter((u) => u.email.toLowerCase().includes(q) || (u.name || "").toLowerCase().includes(q) || u.id.toLowerCase().includes(q))
+            : users;
+          if (!list.length) {
+            host.replaceChildren(el("div", { class: "panel" }, emptyState("users", "No users found", "Signed-up users appear here.")));
+            return;
+          }
+          host.replaceChildren(el("div", { class: "table-wrap" },
+            el("table", {},
+              el("thead", {}, el("tr", {},
+                el("th", {}, "User"),
+                el("th", {}, "ID"),
+                el("th", { style: "width:150px" }, "Joined"),
+              )),
+              el("tbody", {}, list.map((u) => el("tr", {},
+                el("td", {},
+                  el("div", { style: "display:flex;align-items:center;gap:10px" },
+                    el("div", { class: "avatar" }, initials(u.name, u.email)),
+                    el("div", { style: "min-width:0" },
+                      el("div", { style: "font-weight:560" }, u.name || u.email),
+                      el("div", { class: "muted", style: "font-size:12px" }, u.email),
+                    ),
+                  ),
+                ),
+                el("td", {}, copyChip(u.id, shortId(u.id))),
+                el("td", { class: "muted num", title: fmtExact(u.createdAt) }, fmtRel(u.createdAt)),
+              ))),
+            ),
+          ));
+        } else {
+          const list = q
+            ? orgs.filter((o) => o.name.toLowerCase().includes(q) || o.slug.toLowerCase().includes(q) || o.id.toLowerCase().includes(q))
+            : orgs;
+          if (!list.length) {
+            host.replaceChildren(el("div", { class: "panel" }, emptyState("users", "No organizations found", "Enable Auth::new().organizations() to manage workspaces.")));
+            return;
+          }
+          host.replaceChildren(el("div", { class: "table-wrap" },
+            el("table", {},
+              el("thead", {}, el("tr", {},
+                el("th", {}, "Organization"),
+                el("th", {}, "Slug"),
+                el("th", { style: "width:110px" }, "Members"),
+                el("th", { style: "width:150px" }, "Created"),
+              )),
+              el("tbody", {}, list.map((o) => el("tr", {
+                class: "clickable",
+                onclick: async () => {
+                  openDrawer("org", { org: o, members: null });
+                  try {
+                    const members = await api(`/orgs/${encodeURIComponent(o.id)}/members`);
+                    if (state.drawer?.type === "org" && state.drawer.data.org.id === o.id) {
+                      openDrawer("org", { org: o, members });
+                    }
+                  } catch (ex) {
+                    toast(ex.message, "danger");
+                  }
+                },
+              },
+                el("td", {},
+                  el("div", { style: "display:flex;align-items:center;gap:10px" },
+                    el("div", { class: "avatar", style: "border-radius:8px" }, initials(o.name)),
+                    el("span", { style: "font-weight:580" }, o.name),
+                  ),
+                ),
+                el("td", {}, copyChip(o.slug, `/${o.slug}`)),
+                el("td", {}, el("span", { class: "pill num" }, `${o.memberCount} member${o.memberCount === 1 ? "" : "s"}`)),
+                el("td", { class: "muted num", title: fmtExact(o.createdAt) }, fmtRel(o.createdAt)),
+              ))),
+            ),
+          ));
+        }
+      }
+
+      drawBody();
+      container.replaceChildren(
+        el("div", { class: "toolbar" }, seg, el("div", { class: "search-box" }, icon("search"), searchInput)),
+        host,
+      );
+    }
+
+    async function renderFiles(container) {
+      const files = await api("/files");
+      renderTopbar();
+
+      const pubCount = files.filter((f) => f.public).length;
+      const privCount = files.length - pubCount;
+      const seg = el("div", { class: "segmented" },
+        [
+          ["all", "All", files.length],
+          ["public", "Public", pubCount],
+          ["private", "Private", privCount],
+        ].map(([val, label, cnt]) => el("button", {
+          class: state.filesFilter === val ? "active" : "",
+          type: "button",
+          onclick: () => {
+            state.filesFilter = val;
+            seg.querySelectorAll("button").forEach((b, i) => b.classList.toggle("active", ["all", "public", "private"][i] === val));
+            drawTable();
+          },
+        }, label, el("span", { class: "seg-count" }, cnt))),
+      );
+
+      const searchInput = el("input", {
+        class: "search-input",
+        placeholder: "Filter by filename, type, uploader, or UUID…",
+        value: state.filesSearch,
+        oninput: (e) => { state.filesSearch = e.target.value; drawTable(); },
+      });
+
+      const host = el("div");
+
+      function drawTable() {
+        const q = state.filesSearch.trim().toLowerCase();
+        const list = files.filter((f) => {
+          if (state.filesFilter === "public" && !f.public) return false;
+          if (state.filesFilter === "private" && f.public) return false;
+          if (!q) return true;
+          return (
+            f.filename.toLowerCase().includes(q) ||
+            f.contentType.toLowerCase().includes(q) ||
+            f.id.toLowerCase().includes(q) ||
+            (f.uploaderEmail || "").toLowerCase().includes(q) ||
+            (f.orgName || "").toLowerCase().includes(q)
+          );
+        });
+
+        if (!list.length) {
+          host.replaceChildren(el("div", { class: "panel" },
+            emptyState("files", "No files uploaded yet", "Files uploaded via POST /files or files::put appear here with their flat UUID."),
+          ));
+          return;
+        }
+
+        host.replaceChildren(el("div", { class: "table-wrap" },
+          el("table", {},
+            el("thead", {}, el("tr", {},
+              el("th", {}, "File"),
+              el("th", {}, "Type"),
+              el("th", { style: "width:96px" }, "Access"),
+              el("th", {}, "Owner"),
+              el("th", { style: "width:90px" }, "Size"),
+              el("th", { style: "width:120px" }, "Uploaded"),
+            )),
+            el("tbody", {}, list.map((f) => el("tr", {
+              class: "clickable",
+              onclick: () => openDrawer("file", f),
+            },
+              el("td", {},
+                el("div", { style: "display:flex;align-items:center;gap:10px" },
+                  el("div", { class: "thumb" },
+                    f.contentType.startsWith("image/") && f.public
+                      ? el("img", { src: `/files/${encodeURIComponent(f.id)}`, alt: "" })
+                      : icon("files"),
+                  ),
+                  el("div", { style: "min-width:0" },
+                    el("div", { style: "font-weight:560", class: "truncate" }, f.filename || "(unnamed)"),
+                    el("div", { class: "muted mono", style: "font-size:11px" }, shortId(f.id)),
+                  ),
+                ),
+              ),
+              el("td", { class: "mono secondary" }, f.contentType),
+              el("td", {}, pill(f.public ? "public" : "private", f.public ? "Public" : "Private")),
+              el("td", {},
+                el("div", { style: "font-size:12.5px" }, f.uploaderEmail || "—"),
+                f.orgName ? el("div", { class: "muted", style: "font-size:11.5px" }, f.orgName) : null,
+              ),
+              el("td", { class: "mono num secondary" }, fmtBytes(f.sizeBytes)),
+              el("td", { class: "muted num", title: fmtExact(f.createdAt) }, fmtRel(f.createdAt)),
+            ))),
+          ),
+        ));
+      }
+
+      drawTable();
+      container.replaceChildren(
+        el("div", { class: "toolbar" }, seg, el("div", { class: "search-box" }, icon("search"), searchInput)),
+        host,
+      );
+    }
+
+    async function renderEmails(container) {
+      const emails = await api("/emails");
+      renderTopbar();
+
+      if (!emails.length) {
+        container.replaceChildren(el("div", { class: "panel" },
+          emptyState("emails", "Mailbox is empty", "In development, emails sent via northstack::mail::enqueue are captured here."),
+        ));
+        return;
+      }
+
+      if (!state.selectedEmailId || !emails.some((e) => e.id === state.selectedEmailId)) {
+        state.selectedEmailId = emails[0].id;
+      }
+
+      const searchInput = el("input", {
+        class: "search-input",
+        placeholder: "Search subject, recipient, or body…",
+        value: state.mailSearch,
+        oninput: (e) => { state.mailSearch = e.target.value; drawSplit(); },
+      });
+
+      const host = el("div");
+
+      function drawSplit() {
+        const q = state.mailSearch.trim().toLowerCase();
+        const filtered = q
+          ? emails.filter((m) =>
+              m.subject.toLowerCase().includes(q) ||
+              m.recipient.toLowerCase().includes(q) ||
+              m.textBody.toLowerCase().includes(q))
+          : emails;
+
+        if (!filtered.length) {
+          host.replaceChildren(el("div", { class: "panel" }, emptyState("emails", "No matching emails", "Try a different search term.")));
+          return;
+        }
+
+        const active = filtered.find((m) => m.id === state.selectedEmailId) || filtered[0];
+        state.selectedEmailId = active.id;
+        const hasHtml = Boolean(active.htmlBody);
+        const mode = hasHtml ? state.mailMode : "text";
+
+        const listPane = el("div", { class: "mail-list" },
+          filtered.map((m) => el("div", {
+            class: `mail-item${m.id === active.id ? " active" : ""}`,
+            onclick: () => { state.selectedEmailId = m.id; drawSplit(); },
+          },
+            el("div", { class: "mail-item-top" },
+              el("span", { class: "mail-subject truncate" }, m.subject),
+              el("span", { class: "muted num", style: "font-size:11px;flex-shrink:0" }, fmtRel(m.createdAt)),
+            ),
+            el("div", { class: "secondary truncate", style: "font-size:12px" }, m.recipient),
+            el("div", { class: "mail-snippet truncate" }, m.textBody.replace(/\s+/g, " ").trim()),
+          )),
+        );
+
+        const readerPane = el("div", { class: "mail-reader" },
+          el("div", { class: "mail-reader-head" },
+            el("div", { style: "display:flex;align-items:flex-start;justify-content:space-between;gap:12px" },
+              el("div", {},
+                el("h2", { style: "margin:0;font-size:16px;font-weight:620;letter-spacing:-0.02em" }, active.subject),
+                el("div", { style: "margin-top:6px;display:flex;align-items:center;gap:8px" }, pill(active.status)),
+              ),
+              el("div", { style: "display:flex;align-items:center;gap:6px" },
+                hasHtml && el("div", { class: "segmented" },
+                  el("button", { class: mode === "html" ? "active" : "", type: "button", onclick: () => { state.mailMode = "html"; drawSplit(); } }, "HTML"),
+                  el("button", { class: mode === "text" ? "active" : "", type: "button", onclick: () => { state.mailMode = "text"; drawSplit(); } }, "Text"),
+                ),
+                el("button", {
+                  class: "btn btn-secondary btn-sm",
+                  type: "button",
+                  onclick: () => copyText(mode === "html" && active.htmlBody ? active.htmlBody : active.textBody, "Copied email body"),
+                }, icon("copy"), "Copy"),
+              ),
+            ),
+            el("div", { class: "mail-meta-grid" },
+              el("span", { class: "muted" }, "To"), el("span", { class: "mono" }, active.recipient),
+              el("span", { class: "muted" }, "From"), el("span", { class: "mono secondary" }, active.sender),
+              el("span", { class: "muted" }, "Date"), el("span", { class: "secondary num" }, `${fmtExact(active.createdAt)} (${fmtRel(active.createdAt)})`),
+            ),
+          ),
+          el("div", { class: "mail-body-wrap" },
+            mode === "html" && active.htmlBody
+              ? el("iframe", { class: "mail-iframe", sandbox: "", srcdoc: wrapEmailHtml(active.htmlBody), title: active.subject })
+              : el("pre", { class: "code-block" }, active.textBody),
+          ),
+        );
+
+        host.replaceChildren(el("div", { class: "mail-split" }, listPane, readerPane));
+      }
+
+      drawSplit();
+      container.replaceChildren(
+        el("div", { class: "toolbar" }, el("div", { class: "search-box" }, icon("search"), searchInput)),
+        host,
+      );
+    }
+
+    async function renderBackups(container) {
+      const data = await api("/backups");
+      const totalSize = data.history.reduce((acc, b) => acc + (b.sizeBytes || 0), 0);
+      const latest = data.history.find((b) => b.status === "ok");
+
+      renderTopbar([
+        el("button", {
+          class: "btn btn-primary",
+          type: "button",
+          disabled: !data.enabled,
+          onclick: doRunBackup,
+        }, icon("backups"), "Take snapshot"),
+      ]);
+
+      const summary = el("div", { class: "kpi-grid", style: "grid-template-columns:repeat(3,minmax(0,1fr))" },
+        el("div", { class: "kpi-card", style: "cursor:default" },
+          el("div", { class: "kpi-head" }, "Status", icon("backups")),
+          el("div", { class: "kpi-val", style: "font-size:20px" }, data.enabled ? "Configured" : "Disabled"),
+          el("div", { class: "kpi-sub" }, data.enabled ? "Live WAL-safe VACUUM INTO" : "Call App::backups(...) to enable"),
+        ),
+        el("div", { class: "kpi-card", style: "cursor:default" },
+          el("div", { class: "kpi-head" }, "Latest Snapshot", icon("cron")),
+          el("div", { class: "kpi-val", style: "font-size:20px" }, latest ? fmtRel(latest.createdAt) : "Never"),
+          el("div", { class: "kpi-sub" }, latest ? fmtExact(latest.createdAt) : "Run your first snapshot"),
+        ),
+        el("div", { class: "kpi-card", style: "cursor:default" },
+          el("div", { class: "kpi-head" }, "Archived Volume", icon("files")),
+          el("div", { class: "kpi-val", style: "font-size:20px" }, fmtBytes(totalSize)),
+          el("div", { class: "kpi-sub" }, `${data.history.length} snapshot${data.history.length === 1 ? "" : "s"} recorded`),
+        ),
+      );
+
+      const table = data.history.length
+        ? el("div", { class: "table-wrap" },
+            el("table", {},
+              el("thead", {}, el("tr", {},
+                el("th", {}, "Storage Key"),
+                el("th", { style: "width:110px" }, "Size"),
+                el("th", { style: "width:100px" }, "Status"),
+                el("th", { style: "width:190px" }, "Created"),
+              )),
+              el("tbody", {}, data.history.map((b) => el("tr", {},
+                el("td", {},
+                  copyChip(b.key),
+                  b.error ? el("div", { class: "danger-text", style: "font-size:12px;margin-top:4px" }, b.error) : null,
+                ),
+                el("td", { class: "mono num secondary" }, fmtBytes(b.sizeBytes)),
+                el("td", {}, pill(b.status)),
+                el("td", { title: fmtExact(b.createdAt) },
+                  el("div", { class: "num" }, fmtRel(b.createdAt)),
+                  el("div", { class: "muted mono", style: "font-size:11px" }, fmtExact(b.createdAt)),
+                ),
+              ))),
+            ),
+          )
+        : el("div", { class: "panel" }, emptyState("backups", "No snapshots yet", "Click Take snapshot to create an online SQLite backup."));
+
+      container.replaceChildren(summary, table);
+    }
+
+    // --- Global Keyboard Shortcuts ---
+    let gChord = false;
+    let gTimer = null;
+    document.addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (state.cmdOpen) closeOverlays(); else openCmd();
+        return;
+      }
+      if (e.key === "Escape") {
+        if (state.cmdOpen || state.drawer) { e.preventDefault(); closeOverlays(); }
+        return;
+      }
+      if (state.unauthed || state.cmdOpen || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
+
+      const k = e.key.toLowerCase();
+      if (gChord) {
+        gChord = false;
+        clearTimeout(gTimer);
+        const map = { o: "overview", j: "jobs", c: "cron", u: "users", f: "files", m: "emails", b: "backups" };
+        if (map[k]) { e.preventDefault(); switchTab(map[k]); }
+        return;
+      }
+      if (k === "g") {
+        gChord = true;
+        gTimer = setTimeout(() => { gChord = false; }, 900);
+      } else if (k === "r") {
+        e.preventDefault();
+        loadCurrent({ manual: true });
+      }
+    });
+
+    // --- Live Polling ---
+    setInterval(() => {
+      if (state.live && !state.unauthed && !state.drawer && !state.cmdOpen && !document.hidden) {
+        loadCurrent();
+      }
+    }, 5000);
+
+    // --- Boot ---
+    buildShell();
+    loadCurrent();
   </script>
 </body>
 </html>

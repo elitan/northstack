@@ -142,7 +142,22 @@ async fn admin_manages_jobs_cron_users_orgs_emails_and_backups() {
     assert_eq!(ov["usersCount"], 1);
     assert_eq!(ov["orgsCount"], 1);
     assert_eq!(ov["emailsCount"], 1);
+    assert_eq!(ov["filesCount"], 0);
     assert_eq!(ov["backupsEnabled"], true);
+    assert_eq!(ov["cronEntries"][0]["name"], "demo.tick");
+    assert_eq!(ov["cronEntries"][0]["expr"], "0 0 * * * *");
+    assert!(!ov["recentJobs"].as_array().unwrap().is_empty());
+
+    // Cron details, files list, and org members endpoints work.
+    let (status, body) = admin.get("/_admin/api/cron/details").await;
+    assert_eq!(status, 200);
+    let cron_details: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(cron_details[0]["kind"], "demo.job");
+    assert!(cron_details[0]["nextRunAt"].is_string());
+
+    let (status, body) = admin.get("/_admin/api/files").await;
+    assert_eq!(status, 200);
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!([]));
 
     // Users endpoint never leaks password_hash.
     let (status, body) = admin.get("/_admin/api/users").await;
@@ -157,6 +172,14 @@ async fn admin_manages_jobs_cron_users_orgs_emails_and_backups() {
     let orgs: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(orgs[0]["slug"], "acme");
     assert_eq!(orgs[0]["memberCount"], 1);
+    let org_id = orgs[0]["id"].as_str().unwrap();
+    let (status, body) = admin
+        .get(&format!("/_admin/api/orgs/{org_id}/members"))
+        .await;
+    assert_eq!(status, 200);
+    let members: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(members[0]["email"], "alice@example.com");
+    assert_eq!(members[0]["role"], "owner");
 
     let (status, body) = admin.get("/_admin/api/emails").await;
     assert_eq!(status, 200);
