@@ -72,7 +72,7 @@ CI_FLAG=""
 [[ $MODE == "ci" ]] && CI_FLAG="--check"
 
 northstack() { "$NORTHSTACK" "$@"; }
-app() { cargo run -q -p server -- "$@"; }
+app() { "${CARGO_TARGET_DIR:-target}/debug/app" "$@"; }
 
 step migrate \
   "Fix the migration SQL. Never edit a migration that was already applied; add a new one. In development, 'just db-reset' starts over." \
@@ -133,11 +133,31 @@ step test \
 # database, never the dev one: sqlx records some types from the rows it finds
 # (an empty table and one with data can give different files), and CI checks
 # it against an empty database.
+#
+# `cargo sqlx prepare` touches workspace `src/{lib,main}.rs` mtimes to force
+# macro re-expansion, which would invalidate compiled binaries for subsequent
+# `just e2e` / `just check` runs. Snapshot and restore those mtimes afterward.
 sqlx_cache() {
-  local db="target/sqlx-prepare.db"
+  local db="${CARGO_TARGET_DIR:-target}/sqlx-prepare.db"
+  mkdir -p "$(dirname "$db")"
   rm -f "$db" "$db-wal" "$db-shm"
+  local ts_dir; ts_dir="$(mktemp -d)"
+  local tracked=() f i=0
+  for f in server/src/lib.rs server/src/main.rs cli/src/main.rs crates/*/src/lib.rs crates/*/src/main.rs; do
+    if [[ -f "$f" ]]; then
+      touch -r "$f" "$ts_dir/$i"
+      tracked+=("$f")
+      i=$((i + 1))
+    fi
+  done
+  local rc=0
   DATABASE_URL="sqlite:$db" "$NORTHSTACK" migrate >/dev/null &&
-    DATABASE_URL="sqlite:$db" cargo sqlx prepare --workspace "$@" -- --all-targets
+    DATABASE_URL="sqlite:$db" cargo sqlx prepare --workspace "$@" -- --all-targets || rc=$?
+  for i in "${!tracked[@]}"; do
+    touch -r "$ts_dir/$i" "${tracked[$i]}"
+  done
+  rm -rf "$ts_dir"
+  return "$rc"
 }
 if [[ $MODE == "ci" ]]; then
   step sqlx-cache "The offline query cache (.sqlx/) is stale. Run 'just verify' locally and commit .sqlx/." \

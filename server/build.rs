@@ -5,6 +5,10 @@ fn main() {
     if !dist.exists() {
         std::fs::create_dir_all(&dist).expect("create web/dist");
     }
-    println!("cargo:rerun-if-changed=../web/dist");
+    // In debug builds rust-embed reads ../web/dist from disk at runtime, so
+    // rebuilding the frontend doesn't need to recompile or relink the server.
+    if std::env::var("PROFILE").as_deref() == Ok("release") {
+        println!("cargo:rerun-if-changed=../web/dist");
+    }
     println!("cargo:rerun-if-changed=migrations");
 }

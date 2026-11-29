@@ -57,7 +57,11 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Ensure Rust toolchain
+        run: |
+          if ! command -v rustc >/dev/null; then
+            rustup toolchain install stable --profile minimal
+          fi
       # Skipped if a previous run already published this version.
       - name: Publish to crates.io
         run: |

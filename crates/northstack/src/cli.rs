@@ -324,11 +324,41 @@ fn load_dotenv(path: &Path) {
     }
 }
 
+/// Remove package-scoped environment variables that `cargo run` sets on its
+/// child process (`CARGO_MANIFEST_DIR`, `CARGO_PKG_*`, etc.). Otherwise nested
+/// `cargo` invocations inside CLI scripts see a different `CARGO_MANIFEST_DIR`
+/// than direct `cargo` calls, invalidating build scripts (such as `ring`) and
+/// forcing full recompiles on every command.
+fn strip_cargo_run_env(cmd: &mut Command) {
+    for (key, _) in std::env::vars_os() {
+        if let Some(name) = key.to_str()
+            && is_cargo_run_env(name)
+        {
+            cmd.env_remove(&key);
+        }
+    }
+}
+
+fn is_cargo_run_env(name: &str) -> bool {
+    matches!(
+        name,
+        "CARGO"
+            | "CARGO_MANIFEST_DIR"
+            | "CARGO_MANIFEST_PATH"
+            | "CARGO_MANIFEST_LINKS"
+            | "CARGO_BIN_NAME"
+            | "CARGO_CRATE_NAME"
+            | "CARGO_PRIMARY_PACKAGE"
+    ) || name.starts_with("CARGO_PKG_")
+}
+
 /// Run an embedded bash script in the app root. `$NORTHSTACK` is this binary,
 /// so scripts call back into the same version.
 fn script<S: AsRef<str>>(name: &str, source: &str, args: &[S]) -> anyhow::Result<i32> {
     let exe = std::env::current_exe().context("locating the northstack binary")?;
-    let status = Command::new("bash")
+    let mut cmd = Command::new("bash");
+    strip_cargo_run_env(&mut cmd);
+    let status = cmd
         .arg("-c")
         .arg(source)
         .arg(format!("northstack {name}"))
@@ -748,7 +778,9 @@ fn upgrade(target: Option<&str>, force: bool) -> anyhow::Result<i32> {
         bail!("cargo update failed (is {target} published?); Cargo.toml is unchanged");
     }
     // The rest runs in the new version: it has the new notes, guide and scripts.
-    let status = Command::new("cargo")
+    let mut cmd = Command::new("cargo");
+    strip_cargo_run_env(&mut cmd);
+    let status = cmd
         .args([
             "run",
             "--quiet",
@@ -876,6 +908,32 @@ lto = "thin"
         assert!(!valid_migration_name(""));
         assert!(!valid_migration_name("AddTags"));
         assert!(!valid_migration_name("add-tags"));
+    }
+
+    #[test]
+    fn strips_only_cargo_run_package_env() {
+        for var in [
+            "CARGO",
+            "CARGO_MANIFEST_DIR",
+            "CARGO_MANIFEST_PATH",
+            "CARGO_BIN_NAME",
+            "CARGO_CRATE_NAME",
+            "CARGO_PRIMARY_PACKAGE",
+            "CARGO_PKG_NAME",
+            "CARGO_PKG_VERSION",
+        ] {
+            assert!(is_cargo_run_env(var), "should strip {var}");
+        }
+        for var in [
+            "CARGO_HOME",
+            "CARGO_TARGET_DIR",
+            "CARGO_INCREMENTAL",
+            "CARGO_TERM_COLOR",
+            "CARGO_PROFILE_DEV_DEBUG",
+            "DATABASE_URL",
+        ] {
+            assert!(!is_cargo_run_env(var), "should keep {var}");
+        }
     }
 
     #[test]

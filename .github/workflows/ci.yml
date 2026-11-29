@@ -5,28 +5,55 @@ on:
   pull_request:
   workflow_call:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   ci:
     runs-on: ubuntu-latest
     env:
       # A file, created by the first step (`just ci` migrates it).
       DATABASE_URL: sqlite:data/ci.db
+      # Line tables keep full file:line backtraces while cutting compile/link
+      # time and shrinking the rust-cache archive.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      RUSTFLAGS: -C link-arg=-fuse-ld=mold
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - name: Ensure Rust toolchain
+        run: |
+          if ! command -v rustc >/dev/null || ! cargo fmt --version >/dev/null 2>&1 || ! cargo clippy --version >/dev/null 2>&1; then
+            rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          fi
       - uses: Swatinem/rust-cache@v2
       - uses: oven-sh/setup-bun@v2
+      - name: Check cached CLI tools
+        id: tools
+        run: |
+          if command -v just >/dev/null && command -v cargo-sqlx >/dev/null && command -v mold >/dev/null; then
+            echo "cached=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: taiki-e/install-action@v2
+        if: steps.tools.outputs.cached != 'true'
         with:
-          tool: just,sqlx-cli
+          tool: just,sqlx-cli,mold
       - run: cd web && bun install --frozen-lockfile
+      - name: Playwright version
+        id: pw-ver
+        run: echo "version=$(bun -e 'console.log(require("./web/node_modules/@playwright/test/package.json").version)')" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browser
+        id: pw-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.pw-ver.outputs.version }}-shell
       # Migrates a fresh database, then verifies every generated file is up to
       # date and runs format, lint, tests and the frontend build.
       - run: just ci
       # Browser smoke tests: the real binary (frontend embedded) in headless Chromium.
-      - run: cd web && bunx playwright install --with-deps chromium
+      - if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: cd web && bunx playwright install chromium --only-shell
       - run: just e2e
       - uses: actions/upload-artifact@v7
         if: failure()

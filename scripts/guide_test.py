@@ -110,12 +110,17 @@ def main() -> None:
         fail("guide", "no <!-- guide-test: ... --> markers found in GUIDE.md",
              "The walkthrough lost its markers; see the docstring of scripts/guide_test.py.")
 
-    tmp = Path(tempfile.mkdtemp(prefix="northstack-guide-"))
+    if os.environ.get("CI"):
+        tmp = Path(tempfile.gettempdir()) / "northstack-guide-test"
+        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir(parents=True, exist_ok=True)
+    else:
+        tmp = Path(tempfile.mkdtemp(prefix="northstack-guide-"))
     app = tmp / "app"
     env = dict(os.environ)
+    env.setdefault("CARGO_TARGET_DIR", str(ROOT / "target" / "guide-test"))
     env.update(
         DATABASE_URL="sqlite:data/dev.db",  # relative to the app: its own file
-        CARGO_TARGET_DIR=str(ROOT / "target" / "guide-test"),
         CARGO_TERM_COLOR="never",
         NO_COLOR="1",
         # `northstack new` makes the first commit; CI machines have no git identity.

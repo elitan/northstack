@@ -27,12 +27,16 @@ mkdir -p target/e2e
 
 echo "build    frontend + binary"
 (cd web && bun run --silent build >/dev/null) || die "frontend build failed (run 'just check')"
-cargo build -q -p server
+cargo build -q -p server --bin app
 # Compile against the dev database (sqlx checks queries); run against the e2e one.
 DATABASE_URL="$E2E_DB" "$NORTHSTACK" db-reset --no-reload >/dev/null
 
-# Downloads Chromium on the first run; a no-op after that.
-(cd web && bunx playwright install chromium >/dev/null)
+# Downloads headless Chromium on the first run; a no-op after that.
+PW_ARGS=(chromium --only-shell)
+for a in "$@"; do
+  case "$a" in --headed|--ui|--debug) PW_ARGS=(chromium) ;; esac
+done
+(cd web && bunx playwright install "${PW_ARGS[@]}" >/dev/null)
 
 echo "start    $E2E_URL (log: $LOG)"
 DATABASE_URL="$E2E_DB" PORT="$E2E_PORT_NUM" RUST_LOG=warn "${CARGO_TARGET_DIR:-target}/debug/app" >"$LOG" 2>&1 &

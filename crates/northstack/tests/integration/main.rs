@@ -1,0 +1,15 @@
+//! Consolidated integration test binary for `northstack`.
+//!
+//! Keeping all integration tests in one crate links a single test executable
+//! instead of one per file and runs the full suite concurrently in one process.
+
+mod admin;
+mod auth;
+mod backup;
+mod codegen;
+mod db;
+mod files;
+mod jobs;
+mod mail;
+mod schema;
+mod storage;

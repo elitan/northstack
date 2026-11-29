@@ -10,6 +10,19 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Faster local and CI builds: strip `cargo run` package env vars
+  (`CARGO_MANIFEST_DIR`, `CARGO_PKG_*`, etc.) before CLI scripts run nested
+  `cargo` commands (eliminating redundant `ring`/`rustls`/`northstack`
+  rebuilds), enable `sqlx/sqlx-toml` on `northstack` so `cli` and `server`
+  share one compiled dependency graph, preserve source mtimes across
+  `cargo sqlx prepare`, run `gen-ts` directly against the compiled binary,
+  only trigger `server/build.rs` on `web/dist` changes in release builds,
+  install headless Chromium (`--only-shell`) in `just e2e` when running
+  headless, and optimize `.github/workflows/ci.yml` with `mold`,
+  `CARGO_PROFILE_DEV_DEBUG=line-tables-only`, and Playwright caching.
+
+  **Upgrade:** nothing to do.
+
 - Flat ID-addressed file uploads and downloads (`App::files(Files::from_env())`):
   adds `northstack_files` migration, `POST /files`, `GET /files/{id}`, and
   `DELETE /files/{id}` HTTP routes, server-side `files::{put, meta, get, delete}`,
