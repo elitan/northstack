@@ -29,9 +29,9 @@ if [[ $FORCE == 0 ]] && git rev-parse --git-dir >/dev/null 2>&1 \
   exit 1
 fi
 
-# Backend: the feature, its tests and its migrations.
+# Backend: the feature, its tests and its migration.
 rm -rf server/src/features/notes server/tests/notes.rs
-rm -f server/migrations/*.sql
+rm -f server/migrations/20261108000001_notes.sql
 touch server/migrations/.gitkeep
 sed -i.bak '/^pub mod notes;$/d' server/src/features/mod.rs && rm server/src/features/mod.rs.bak
 sed -i.bak '/features::notes::/d' server/src/lib.rs && rm server/src/lib.rs.bak
@@ -58,8 +58,8 @@ sed -i.bak 's|Back to notes|Back home|' web/app/not-found.tsx && rm web/app/not-
 echo "removed the example app"
 
 # Regenerate everything for the empty app.
-if [[ -n ${DATABASE_URL:-} ]] && "$NORTHSTACK" db-reset >/dev/null 2>&1; then
-  "$NORTHSTACK" check --no-reload
+if [[ -n ${DATABASE_URL:-} ]] && "$NORTHSTACK" db-reset --no-reload >/dev/null 2>&1; then
+  "$NORTHSTACK" check
   echo
   echo "next: just new-feature <name>, then docs/northstack.md -> 'Building a feature, end to end'"
 else

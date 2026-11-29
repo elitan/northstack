@@ -10,6 +10,14 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- `just check` now installs missing `web/node_modules` outside CI, finds
+  Homebrew's keg-only `rustup` on macOS, and counts filtered diagnostic lines
+  accurately; `just remove-example` only removes the example migration and
+  reloads a running dev API with the rebuilt binary; `just migration` rejects
+  an empty name.
+
+  **Upgrade:** nothing to do.
+
 - `just e2e` no longer reloads a running `just dev` API onto the e2e database
   or clobbers `PORT` (`db-reset` now accepts `--no-reload`).
 

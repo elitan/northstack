@@ -18,6 +18,11 @@
 set -uo pipefail
 : "${NORTHSTACK:?run this through the northstack CLI}"
 
+# Homebrew's rustup is keg-only; find it even if it isn't on PATH.
+if ! command -v cargo >/dev/null && [[ -x /opt/homebrew/opt/rustup/bin/cargo ]]; then
+  export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
+fi
+
 MODE="check"
 RELOAD=1
 for arg in "$@"; do
@@ -47,9 +52,11 @@ step() {
   else
     printf 'FAIL %-10s %ss\n\n' "$name" "$(( $(date +%s) - t0 ))"
     # Keep the output short: diagnostics only, no progress noise.
-    grep -vE '^\s*(Compiling|Checking|Finished|Running|Downloaded|Downloading|Updating|Blocking|Locking|Adding|warning: unused manifest)' "$LOG" \
-      | grep -vE '^\s*$' | head -n 80
-    local lines; lines=$(wc -l <"$LOG")
+    local filtered
+    filtered=$(grep -vE '^\s*(Compiling|Checking|Finished|Running|Downloaded|Downloading|Updating|Blocking|Locking|Adding|warning: unused manifest)' "$LOG" \
+      | grep -vE '^\s*$' || true)
+    printf '%s\n' "$filtered" | head -n 80
+    local lines; lines=$(printf '%s\n' "$filtered" | wc -l | tr -d ' ')
     [[ $lines -gt 80 ]] && echo "... ($lines lines total; showing the first 80)"
     printf '\nhow to fix: %s\n' "$hint"
     printf '\nFAILED at step %d (%s) after %ss\n' "$STEP_NO" "$name" "$(( $(date +%s) - START ))"
@@ -82,6 +89,13 @@ step compile \
 step gen-ts \
   "TypeScript types are generated from Rust into web/northstack. In CI: run 'just check' locally and commit the changes." \
   app gen-ts $CI_FLAG
+
+if [[ $MODE != "ci" && ! -d web/node_modules ]]; then
+  install_web() { (cd web && bun install --silent); }
+  step deps \
+    "Installing frontend dependencies failed. Run 'cd web && bun install' to see why." \
+    install_web
+fi
 
 typecheck() {
   (cd web && bunx tsc -b --pretty false)

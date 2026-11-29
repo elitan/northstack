@@ -222,9 +222,8 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
         Cmd::UpgradeFinish { from } => upgrade_finish(from),
         Cmd::Migration { name } => {
             ensure!(
-                name.chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
-                "migration name must be snake_case"
+                valid_migration_name(name),
+                "migration name must be non-empty snake_case"
             );
             std::fs::create_dir_all(&cli.migrations)?;
             let ts = chrono::Utc::now().format("%Y%m%d%H%M%S");
@@ -259,6 +258,13 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
             check,
         } => block_on(gen_db(&url()?, out, sqlx_toml, module, *check)),
     }
+}
+
+fn valid_migration_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 // --- app root, environment, scripts ------------------------------------------
@@ -861,6 +867,15 @@ lto = "thin"
                 .iter()
                 .all(|s| !s.starts_with("## Unreleased"))
         );
+    }
+
+    #[test]
+    fn migration_names_must_be_non_empty_snake_case() {
+        assert!(valid_migration_name("add_tags"));
+        assert!(valid_migration_name("2fa_setup"));
+        assert!(!valid_migration_name(""));
+        assert!(!valid_migration_name("AddTags"));
+        assert!(!valid_migration_name("add-tags"));
     }
 
     #[test]
