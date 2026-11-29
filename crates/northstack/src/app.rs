@@ -27,6 +27,7 @@ use tokio_util::sync::CancellationToken;
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::trace::TraceLayer;
 
+use crate::auth::Auth;
 use crate::cron::Cron;
 use crate::jobs::{Jobs, WorkerConfig, run_workers};
 use crate::rpc::Rpc;
@@ -111,6 +112,7 @@ pub struct App<S> {
     rpc: Rpc<S>,
     jobs: Jobs<S>,
     cron: Cron,
+    auth: Option<Auth>,
     migrator: Option<&'static Migrator>,
     assets: Option<AssetFn>,
     routes: Option<axum::Router<S>>,
@@ -123,6 +125,7 @@ impl<S: Clone + Send + Sync + 'static> Default for App<S> {
             rpc: Rpc::new(),
             jobs: Jobs::new(),
             cron: Cron::new(),
+            auth: None,
             migrator: None,
             assets: None,
             routes: None,
@@ -145,6 +148,14 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
     }
     pub fn cron(mut self, cron: Cron) -> Self {
         self.cron = self.cron.merge(cron);
+        self
+    }
+    /// Enable built-in authentication (`auth.signup`, `auth.login`,
+    /// `auth.logout`, `auth.me`, session cookies, and CSRF origin checks).
+    pub fn auth(mut self, auth: Auth) -> Self {
+        assert!(self.auth.is_none(), "App::auth configured twice");
+        self.rpc = self.rpc.merge(crate::auth::rpc());
+        self.auth = Some(auth);
         self
     }
     /// App migrations, usually `&MIGRATOR` where
@@ -188,6 +199,12 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
         let mut router = self.rpc.clone().into_router(state.clone());
         if let Some(extra) = self.routes.clone() {
             router = router.merge(extra.with_state(state));
+        }
+        if let Some(auth) = self.auth.clone() {
+            let auth_pool = pool.clone();
+            router = router.layer(axum::middleware::from_fn(move |req, next| {
+                crate::auth::middleware(auth_pool.clone(), auth.clone(), req, next)
+            }));
         }
         router = router
             .route("/healthz", axum::routing::get(|| async { "ok" }))

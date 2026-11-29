@@ -487,6 +487,11 @@ async fn cleanup_loop(pool: SqlitePool, retention: Duration, shutdown: Cancellat
             Ok(_) => {}
             Err(e) => tracing::warn!(error = %e, "job cleanup failed"),
         }
+        match crate::auth::cleanup_expired(&pool).await {
+            Ok(n) if n > 0 => tracing::info!(deleted = n, "cleaned up expired sessions"),
+            Ok(_) => {}
+            Err(e) => tracing::warn!(error = %e, "session cleanup failed"),
+        }
     }
 }
 

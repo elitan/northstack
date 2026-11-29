@@ -12,7 +12,7 @@
 // Plain <a href="/notes/1"> links navigate without a full page load.
 
 import { QueryErrorResetBoundary } from "@tanstack/react-query";
-import React, { Component, Suspense, createContext, lazy, useContext, useSyncExternalStore } from "react";
+import React, { Component, Suspense, createContext, lazy, useContext, useEffect, useSyncExternalStore } from "react";
 import { RpcClientError } from "./client";
 
 type Comp = React.ComponentType<any>;
@@ -145,6 +145,17 @@ export function notFound(): never {
 
 const isNotFound = (e: unknown) =>
   e instanceof NotFoundError || (e instanceof RpcClientError && e.code === "NOT_FOUND");
+const isUnauthorized = (e: unknown) => e instanceof RpcClientError && e.code === "UNAUTHORIZED";
+const hasLoginRoute = routes.some((r) => r.pattern.length === 1 && r.pattern[0] === "login");
+
+function RedirectToLogin() {
+  useEffect(() => {
+    const next = location.pathname + location.search;
+    const href = next && next !== "/" ? `/login?next=${encodeURIComponent(next)}` : "/login";
+    navigate(href, { replace: true });
+  }, []);
+  return null;
+}
 
 const DefaultNotFound = () => <h1>Not found</h1>;
 const DefaultError = ({ error, retry }: ErrorProps) => (
@@ -167,6 +178,9 @@ class Boundary extends Component<{ children: React.ReactNode; reset: () => void 
     const { error } = this.state;
     if (error === null) return this.props.children;
     if (isNotFound(error)) return <NotFoundPage />;
+    if (isUnauthorized(error) && hasLoginRoute && location.pathname !== "/login") {
+      return <RedirectToLogin />;
+    }
     const retry = () => {
       this.props.reset();
       this.setState({ error: null });

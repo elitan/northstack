@@ -13,16 +13,19 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
+use axum::http::HeaderMap;
+use axum::http::header::{HeaderName, HeaderValue};
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use ts_rs::TS;
 
+use crate::auth::AuthUser;
 use crate::codegen::TsInfo;
 use crate::error::RpcError;
 
@@ -33,6 +36,7 @@ pub struct Ctx<S> {
     /// The HTTP request head: headers, extensions set by middleware (e.g. the
     /// authenticated user), URI, etc.
     pub parts: Parts,
+    pub(crate) response_headers: Arc<Mutex<HeaderMap>>,
 }
 
 impl<S> Ctx<S> {
@@ -42,15 +46,32 @@ impl<S> Ctx<S> {
     }
 
     /// Like [`Ctx::ext`] but returns `UNAUTHORIZED` when missing. Use this for
-    /// the authenticated principal.
+    /// custom request extensions. For built-in auth, prefer [`Ctx::require_user`].
     pub fn require<T: Clone + Send + Sync + 'static>(&self) -> Result<T, RpcError> {
         self.ext::<T>()
+            .ok_or_else(|| RpcError::unauthorized("not authenticated"))
+    }
+
+    /// The authenticated user, if logged in (requires [`App::auth`](crate::App::auth)).
+    pub fn user(&self) -> Option<AuthUser> {
+        self.ext::<AuthUser>()
+    }
+
+    /// The authenticated user, or `UNAUTHORIZED` if not logged in.
+    pub fn require_user(&self) -> Result<AuthUser, RpcError> {
+        self.user()
             .ok_or_else(|| RpcError::unauthorized("not authenticated"))
     }
 
     /// Header value as a string, if present and valid UTF-8.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.parts.headers.get(name).and_then(|v| v.to_str().ok())
+    }
+
+    pub(crate) fn append_response_header(&self, name: HeaderName, value: HeaderValue) {
+        if let Ok(mut map) = self.response_headers.lock() {
+            map.append(name, value);
+        }
     }
 }
 
@@ -189,7 +210,16 @@ impl<S: Clone + Send + Sync + 'static> Rpc<S> {
             .ok_or_else(|| RpcError::not_found(format!("unknown procedure {name}")))?;
         let (parts, _) = axum::http::Request::new(()).into_parts();
         let body = Bytes::from(serde_json::to_vec(&input).map_err(RpcError::internal)?);
-        let out = (proc_.handler)(Ctx { state, parts }, body).await?;
+        let response_headers = Arc::new(Mutex::new(HeaderMap::new()));
+        let out = (proc_.handler)(
+            Ctx {
+                state,
+                parts,
+                response_headers,
+            },
+            body,
+        )
+        .await?;
         serde_json::from_slice(&out).map_err(RpcError::internal)
     }
 }
@@ -209,15 +239,34 @@ async fn dispatch<S: Clone + Send + Sync + 'static>(
         Ok(b) => b,
         Err(e) => return RpcError::bad_request(format!("invalid body: {e}")).into_response(),
     };
+    let response_headers = Arc::new(Mutex::new(HeaderMap::new()));
     let span = tracing::info_span!("rpc", procedure = %name, kind = proc_.kind.as_str());
-    let result =
-        tracing::Instrument::instrument((proc_.handler)(Ctx { state, parts }, body), span).await;
+    let result = tracing::Instrument::instrument(
+        (proc_.handler)(
+            Ctx {
+                state,
+                parts,
+                response_headers: response_headers.clone(),
+            },
+            body,
+        ),
+        span,
+    )
+    .await;
     match result {
-        Ok(json) => (
-            [(axum::http::header::CONTENT_TYPE, "application/json")],
-            json,
-        )
-            .into_response(),
+        Ok(json) => {
+            let mut res = (
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                json,
+            )
+                .into_response();
+            if let Ok(headers) = response_headers.lock() {
+                for (name, value) in headers.iter() {
+                    res.headers_mut().append(name.clone(), value.clone());
+                }
+            }
+            res
+        }
         Err(err) => {
             if err.code == crate::ErrorCode::Internal {
                 tracing::error!(procedure = %name, "procedure failed");

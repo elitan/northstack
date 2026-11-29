@@ -10,6 +10,15 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Built-in authentication (`App::auth(Auth::new())`): adds `northstack_users`
+  and `northstack_sessions` migrations, Argon2id password hashing on the CPU
+  pool, database-backed `HttpOnly; SameSite=Lax` session cookies, `Origin` CSRF
+  checks, typed `auth.signup`/`auth.login`/`auth.logout`/`auth.me` procedures,
+  `ctx.user()`/`ctx.require_user()`, router redirect to `/login` on
+  `UNAUTHORIZED`, and a cookie jar in `testing::Client`.
+
+  **Upgrade:** nothing to do.
+
 ## 0.2.2
 
 - `gen-db` only treats single-column `INTEGER PRIMARY KEY` as implicitly

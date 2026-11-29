@@ -13,6 +13,7 @@
 //! - [`App`]: one binary with `all | serve | worker | migrate | gen-ts` modes
 
 pub mod app;
+pub mod auth;
 pub mod cli;
 pub mod codegen;
 pub mod cpu;
@@ -27,6 +28,7 @@ pub mod testing;
 mod web;
 
 pub use app::{App, Config, migrate};
+pub use auth::{Auth, AuthSession, AuthUser};
 pub use cron::Cron;
 pub use error::{ErrorCode, RpcError};
 pub use jobs::{EnqueueOptions, Job, Jobs, WorkerConfig, enqueue, enqueue_with};

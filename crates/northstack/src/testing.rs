@@ -14,10 +14,13 @@
 //! }
 //! ```
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
+use axum::http::header::{COOKIE, SET_COOKIE};
 use axum::http::{Request, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -82,10 +85,13 @@ pub async fn db(migrator: &Migrator) -> TestDb {
 }
 
 /// In-process HTTP client for an axum router. No network involved.
+/// Keeps a cookie jar across requests (like a browser), so calling
+/// `auth.signup` or `auth.login` authenticates subsequent calls automatically.
 #[derive(Clone)]
 pub struct Client {
     router: axum::Router,
     headers: Vec<(String, String)>,
+    cookies: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
 impl Client {
@@ -93,6 +99,7 @@ impl Client {
         Self {
             router,
             headers: Vec::new(),
+            cookies: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -100,6 +107,13 @@ impl Client {
     pub fn with_header(mut self, name: &str, value: &str) -> Self {
         self.headers.push((name.to_string(), value.to_string()));
         self
+    }
+
+    /// Drop all cookies stored from previous responses.
+    pub fn clear_cookies(&self) {
+        if let Ok(mut jar) = self.cookies.lock() {
+            jar.clear();
+        }
     }
 
     /// Call a procedure and decode the typed result.
@@ -146,13 +160,42 @@ impl Client {
         self.send(req.body(Body::empty()).unwrap()).await
     }
 
-    async fn send(&self, req: Request<Body>) -> (StatusCode, Vec<u8>) {
+    async fn send(&self, mut req: Request<Body>) -> (StatusCode, Vec<u8>) {
+        if !req.headers().contains_key(COOKIE)
+            && let Ok(jar) = self.cookies.lock()
+            && !jar.is_empty()
+        {
+            let cookie: String = jar
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            if let Ok(val) = cookie.parse() {
+                req.headers_mut().insert(COOKIE, val);
+            }
+        }
         let res = self
             .router
             .clone()
             .oneshot(req)
             .await
             .expect("router is infallible");
+        if let Ok(mut jar) = self.cookies.lock() {
+            for header in res.headers().get_all(SET_COOKIE) {
+                let Ok(raw) = header.to_str() else { continue };
+                let mut parts = raw.split(';');
+                let Some((name, value)) = parts.next().and_then(|p| p.trim().split_once('='))
+                else {
+                    continue;
+                };
+                let expired = parts.any(|attr| attr.trim().eq_ignore_ascii_case("Max-Age=0"));
+                if expired || value.is_empty() {
+                    jar.remove(name.trim());
+                } else {
+                    jar.insert(name.trim().to_string(), value.trim().to_string());
+                }
+            }
+        }
         let status = res.status();
         let body = axum::body::to_bytes(res.into_body(), usize::MAX)
             .await
