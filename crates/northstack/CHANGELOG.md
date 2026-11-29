@@ -10,6 +10,8 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+## 0.2.2
+
 - `gen-db` only treats single-column `INTEGER PRIMARY KEY` as implicitly
   `NOT NULL` (composite integer primary keys now respect nullability); job
   completion/retry/dead updates now check the attempt number so a stale worker
