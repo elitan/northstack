@@ -1536,6 +1536,7 @@
       chevron: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>',
       external: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>',
       terminal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>',
+      plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>',
     };
 
     const NAV_GROUPS = [
@@ -2058,6 +2059,33 @@
       }
     }
 
+    async function openCreateUserDrawer(orgsCache) {
+      const orgs = orgsCache || await api("/orgs").catch(() => []);
+      openDrawer("create-user", { orgs });
+      setTimeout(() => document.getElementById("create-user-email")?.focus(), 20);
+    }
+
+    async function openCreateOrgDrawer(usersCache) {
+      const users = usersCache || await api("/users").catch(() => []);
+      openDrawer("create-org", { users });
+      setTimeout(() => document.getElementById("create-org-name")?.focus(), 20);
+    }
+
+    function slugify(text) {
+      return String(text || "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 80);
+    }
+
+    function generatePassword(len = 16) {
+      const chars = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%^&*";
+      const buf = new Uint32Array(len);
+      crypto.getRandomValues(buf);
+      return Array.from(buf, (n) => chars[n % chars.length]).join("");
+    }
+
     function openCmd() {
       state.cmdOpen = true;
       state.cmdQuery = "";
@@ -2076,6 +2104,8 @@
         { group: "Navigation", label: "Go to Files", hint: "G F", icon: "files", run: () => switchTab("files") },
         { group: "Navigation", label: "Go to Mailbox", hint: "G M", icon: "emails", run: () => switchTab("emails") },
         { group: "Navigation", label: "Go to Backups", hint: "G B", icon: "backups", run: () => switchTab("backups") },
+        { group: "Actions", label: "Create new user", hint: "Action", icon: "plus", run: () => openCreateUserDrawer() },
+        { group: "Actions", label: "Create new organization", hint: "Action", icon: "plus", run: () => openCreateOrgDrawer() },
         { group: "Actions", label: "Retry all dead jobs", hint: "Action", icon: "rotate", run: () => doRetryAllDead() },
         { group: "Actions", label: "Run database backup", hint: "Action", icon: "backups", run: () => doRunBackup() },
         { group: "Actions", label: state.live ? "Pause live updates" : "Resume live updates", hint: "Toggle", icon: "refresh", run: () => { state.live = !state.live; renderShellChrome(); } },
@@ -2544,6 +2574,178 @@
           footNodes = [
             el("a", { class: "btn btn-primary", href: `${url}?download=1`, target: "_blank", rel: "noopener" }, icon("download"), "Download"),
             el("button", { class: "btn btn-secondary", type: "button", onclick: () => copyText(f.id, "Copied file ID") }, icon("copy"), "Copy ID"),
+          ];
+        } else if (type === "create-user") {
+          const { orgs = [] } = data;
+          headTitle = "New User";
+          headSub = "Create an account directly in northstack_users";
+
+          const emailInp = el("input", { id: "create-user-email", class: "text-input", type: "email", required: true, placeholder: "jane@example.com" });
+          const nameInp = el("input", { class: "text-input", placeholder: "Jane Doe (optional)" });
+          const pwInp = el("input", { class: "text-input mono", type: "text", placeholder: "Leave blank for OAuth / reset only", autocomplete: "new-password" });
+          const orgSel = el("select", { class: "select-sm", style: "width:100%;height:36px" },
+            el("option", { value: "" }, "None (personal account)"),
+            orgs.map((o) => el("option", { value: o.id }, `${o.name} (/${o.slug})`)),
+          );
+          const roleSel = el("select", { class: "select-sm", style: "width:100%;height:36px", disabled: true },
+            ["member", "admin", "owner"].map((r) => el("option", { value: r }, r.charAt(0).toUpperCase() + r.slice(1))),
+          );
+          orgSel.addEventListener("change", () => { roleSel.disabled = !orgSel.value; });
+
+          const errBox = el("div", { class: "alert-box", style: "display:none" },
+            el("div", { class: "alert-box-head" }, el("span", {}, "Could not create user")),
+            el("div", { class: "alert-box-body" }, ""),
+          );
+          const submitBtn = el("button", { class: "btn btn-primary", type: "submit" }, icon("plus"), "Create user");
+
+          const doSubmit = async (e) => {
+            e.preventDefault();
+            errBox.style.display = "none";
+            submitBtn.disabled = true;
+            try {
+              const payload = {
+                email: emailInp.value,
+                name: nameInp.value,
+                password: pwInp.value || undefined,
+                orgId: orgSel.value || undefined,
+                role: orgSel.value ? roleSel.value : undefined,
+              };
+              const created = await api("/users", { method: "POST", body: payload });
+              toast(`Created user ${created.email}`);
+              state.usersSub = "users";
+              closeOverlays();
+              if (state.tab !== "users") switchTab("users");
+              else await loadCurrent();
+            } catch (ex) {
+              errBox.querySelector(".alert-box-body").textContent = ex.message;
+              errBox.style.display = "block";
+            } finally {
+              submitBtn.disabled = false;
+            }
+          };
+
+          const form = el("form", { id: "create-user-form", style: "display:flex;flex-direction:column;gap:14px", onsubmit: doSubmit },
+            errBox,
+            el("div", {},
+              el("label", { class: "field-label", for: "create-user-email" }, "Email"),
+              emailInp,
+            ),
+            el("div", {},
+              el("label", { class: "field-label" }, "Display name"),
+              nameInp,
+            ),
+            el("div", {},
+              el("div", { style: "display:flex;align-items:center;justify-content:space-between;margin-bottom:6px" },
+                el("label", { class: "field-label", style: "margin:0" }, "Password (optional)"),
+                el("button", {
+                  class: "btn btn-ghost btn-sm",
+                  type: "button",
+                  style: "height:22px;padding:0 7px;font-size:11.5px",
+                  onclick: () => {
+                    const pw = generatePassword();
+                    pwInp.value = pw;
+                    copyText(pw, "Generated & copied password");
+                  },
+                }, "Generate"),
+              ),
+              pwInp,
+              el("div", { class: "muted", style: "font-size:11.5px;margin-top:5px" }, "Minimum 8 characters. Leave blank if the user will sign in via OAuth or reset their password."),
+            ),
+            orgs.length ? el("div", { class: "drawer-section" },
+              el("div", { class: "drawer-section-head" }, el("span", {}, "Organization Membership (optional)")),
+              el("div", { class: "drawer-section-body" },
+                el("div", { class: "form-grid" },
+                  el("div", {}, el("label", { class: "field-label" }, "Organization"), orgSel),
+                  el("div", {}, el("label", { class: "field-label" }, "Role"), roleSel),
+                ),
+              ),
+            ) : null,
+          );
+
+          submitBtn.setAttribute("form", "create-user-form");
+          bodyNodes = [form];
+          footNodes = [
+            submitBtn,
+            el("button", { class: "btn btn-secondary", type: "button", onclick: closeOverlays }, "Cancel"),
+          ];
+        } else if (type === "create-org") {
+          const { users = [] } = data;
+          headTitle = "New Organization";
+          headSub = "Create a workspace in northstack_orgs";
+
+          let slugEdited = false;
+          const nameInp = el("input", { id: "create-org-name", class: "text-input", required: true, placeholder: "Acme Labs" });
+          const slugInp = el("input", { class: "text-input mono", placeholder: "acme-labs" });
+          nameInp.addEventListener("input", () => {
+            if (!slugEdited) slugInp.value = slugify(nameInp.value);
+          });
+          slugInp.addEventListener("input", () => { slugEdited = slugInp.value.trim().length > 0; });
+
+          const ownerInp = el("input", {
+            class: "text-input",
+            list: "admin-users-datalist",
+            placeholder: "alice@acme.io (optional)",
+          });
+          const dataList = el("datalist", { id: "admin-users-datalist" },
+            users.map((u) => el("option", { value: u.email }, u.name || u.email)),
+          );
+
+          const errBox = el("div", { class: "alert-box", style: "display:none" },
+            el("div", { class: "alert-box-head" }, el("span", {}, "Could not create organization")),
+            el("div", { class: "alert-box-body" }, ""),
+          );
+          const submitBtn = el("button", { class: "btn btn-primary", type: "submit" }, icon("plus"), "Create organization");
+
+          const doSubmit = async (e) => {
+            e.preventDefault();
+            errBox.style.display = "none";
+            submitBtn.disabled = true;
+            try {
+              const created = await api("/orgs", {
+                method: "POST",
+                body: {
+                  name: nameInp.value,
+                  slug: slugInp.value || undefined,
+                  ownerEmail: ownerInp.value || undefined,
+                },
+              });
+              toast(`Created organization ${created.name}`);
+              state.usersSub = "orgs";
+              closeOverlays();
+              if (state.tab !== "users") switchTab("users");
+              else await loadCurrent();
+            } catch (ex) {
+              errBox.querySelector(".alert-box-body").textContent = ex.message;
+              errBox.style.display = "block";
+            } finally {
+              submitBtn.disabled = false;
+            }
+          };
+
+          const form = el("form", { id: "create-org-form", style: "display:flex;flex-direction:column;gap:14px", onsubmit: doSubmit },
+            errBox,
+            el("div", {},
+              el("label", { class: "field-label", for: "create-org-name" }, "Organization name"),
+              nameInp,
+            ),
+            el("div", {},
+              el("label", { class: "field-label" }, "Slug"),
+              slugInp,
+              el("div", { class: "muted", style: "font-size:11.5px;margin-top:5px" }, "Unique URL-friendly identifier. Auto-generated from name if left blank."),
+            ),
+            el("div", {},
+              el("label", { class: "field-label" }, "Initial owner (optional)"),
+              ownerInp,
+              dataList,
+              el("div", { class: "muted", style: "font-size:11.5px;margin-top:5px" }, "Email of an existing user to add immediately with the Owner role."),
+            ),
+          );
+
+          submitBtn.setAttribute("form", "create-org-form");
+          bodyNodes = [form];
+          footNodes = [
+            submitBtn,
+            el("button", { class: "btn btn-secondary", type: "button", onclick: closeOverlays }, "Cancel"),
           ];
         }
 
@@ -3030,7 +3232,22 @@
 
     async function renderUsers(container) {
       const [users, orgs] = await Promise.all([api("/users"), api("/orgs")]);
-      renderTopbar();
+
+      function syncUsersTopbar() {
+        renderTopbar([
+          el("button", {
+            class: `btn ${state.usersSub === "orgs" ? "btn-primary" : "btn-secondary"}`,
+            type: "button",
+            onclick: () => openCreateOrgDrawer(users),
+          }, icon("plus"), "New org"),
+          el("button", {
+            class: `btn ${state.usersSub === "users" ? "btn-primary" : "btn-secondary"}`,
+            type: "button",
+            onclick: () => openCreateUserDrawer(orgs),
+          }, icon("plus"), "New user"),
+        ]);
+      }
+      syncUsersTopbar();
 
       const seg = el("div", { class: "segmented" },
         [
@@ -3042,6 +3259,7 @@
           onclick: () => {
             state.usersSub = val;
             seg.querySelectorAll("button").forEach((b, i) => b.classList.toggle("active", (i === 0 ? "users" : "orgs") === val));
+            syncUsersTopbar();
             drawBody();
           },
         }, label, el("span", { class: "seg-count" }, cnt))),

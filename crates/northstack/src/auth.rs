@@ -771,7 +771,7 @@ pub(crate) async fn cleanup_expired(pool: &SqlitePool) -> sqlx::Result<u64> {
 
 // --- password & token crypto -------------------------------------------------
 
-async fn hash_password(password: String) -> RpcResult<String> {
+pub(crate) async fn hash_password(password: String) -> RpcResult<String> {
     crate::cpu::spawn(move || {
         let salt = SaltString::generate(&mut OsRng);
         Argon2::default()
@@ -847,7 +847,7 @@ pub(crate) fn normalize_email(raw: &str) -> RpcResult<String> {
     Ok(email)
 }
 
-fn validate_password(password: &str) -> RpcResult<()> {
+pub(crate) fn validate_password(password: &str) -> RpcResult<()> {
     let len = password.chars().count();
     ensure!(
         len >= MIN_PASSWORD_LEN,

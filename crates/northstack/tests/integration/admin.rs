@@ -401,3 +401,126 @@ async fn admin_manages_user_and_org_lifecycle_block_impersonate_delete() {
         .await;
     assert_eq!(status, 404);
 }
+
+#[tokio::test]
+async fn admin_create_users_and_orgs() {
+    let db = db(&NONE).await;
+    let router = App::<()>::new()
+        .auth(Auth::new().organizations())
+        .admin(Admin::default().token("tok"))
+        .router((), db.pool(), Duration::from_secs(5));
+
+    let admin = Client::new(router.clone()).with_header("authorization", "Bearer tok");
+
+    // Create a user with password and verify they can log in via auth.login.
+    let (status, body) = admin
+        .post_raw(
+            "/_admin/api/users",
+            serde_json::to_vec(&json!({
+                "email": "  Dana@Example.COM ",
+                "name": "Dana Lin",
+                "password": "password-1234"
+            }))
+            .unwrap(),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let dana: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(dana["email"], "dana@example.com");
+    assert_eq!(dana["name"], "Dana Lin");
+    assert_eq!(dana["orgCount"], 0);
+
+    let login_client = Client::new(router.clone());
+    let sess: AuthSession = login_client
+        .call(
+            "auth.login",
+            &json!({ "email": "dana@example.com", "password": "password-1234" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sess.user.email, "dana@example.com");
+
+    // Duplicate email returns 409 Conflict.
+    let (status, _) = admin
+        .post_raw(
+            "/_admin/api/users",
+            serde_json::to_vec(&json!({ "email": "dana@example.com" })).unwrap(),
+        )
+        .await;
+    assert_eq!(status, 409);
+
+    // Create an organization with auto-slug and initial owner.
+    let (status, body) = admin
+        .post_raw(
+            "/_admin/api/orgs",
+            serde_json::to_vec(&json!({
+                "name": "Orbital Systems",
+                "ownerEmail": "dana@example.com"
+            }))
+            .unwrap(),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let org: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(org["name"], "Orbital Systems");
+    assert_eq!(org["slug"], "orbital-systems");
+    assert_eq!(org["memberCount"], 1);
+    let org_id = org["id"].as_str().unwrap().to_string();
+
+    // Duplicate slug returns 409 Conflict.
+    let (status, _) = admin
+        .post_raw(
+            "/_admin/api/orgs",
+            serde_json::to_vec(&json!({ "name": "Other", "slug": "orbital-systems" })).unwrap(),
+        )
+        .await;
+    assert_eq!(status, 409);
+
+    // Missing owner returns 404 Not Found and rolls back org insert.
+    let (status, _) = admin
+        .post_raw(
+            "/_admin/api/orgs",
+            serde_json::to_vec(&json!({
+                "name": "Ghost Org",
+                "ownerEmail": "nobody@example.com"
+            }))
+            .unwrap(),
+        )
+        .await;
+    assert_eq!(status, 404);
+    let (status, body) = admin.get("/_admin/api/orgs").await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Create a passwordless user directly inside the new organization as admin.
+    let (status, body) = admin
+        .post_raw(
+            "/_admin/api/users",
+            serde_json::to_vec(&json!({
+                "email": "evan@example.com",
+                "name": "Evan",
+                "orgId": org_id,
+                "role": "admin"
+            }))
+            .unwrap(),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let evan: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(evan["email"], "evan@example.com");
+    assert_eq!(evan["orgCount"], 1);
+
+    let (status, body) = admin
+        .get(&format!("/_admin/api/orgs/{org_id}/members"))
+        .await;
+    assert_eq!(status, 200);
+    let members: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(members.as_array().unwrap().len(), 2);
+}

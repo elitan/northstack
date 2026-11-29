@@ -29,8 +29,8 @@ use sqlx::SqlitePool;
 use uuid::Uuid;
 
 use crate::auth::{
-    Auth, AuthUser, create_session, extract_cookie, is_loopback_host, normalize_email,
-    origin_allowed, request_host, sha256, should_set_secure,
+    Auth, AuthUser, create_session, extract_cookie, hash_password, is_loopback_host,
+    normalize_email, origin_allowed, request_host, sha256, should_set_secure, validate_password,
 };
 use crate::backup::{BackupConfig, BackupRecord};
 use crate::cron::{Cron, CronEntryInfo};
@@ -168,7 +168,10 @@ pub(crate) fn router(
             "/_admin/api/cron/{name}/fire",
             axum::routing::post(fire_cron),
         )
-        .route("/_admin/api/users", axum::routing::get(list_users))
+        .route(
+            "/_admin/api/users",
+            axum::routing::get(list_users).post(create_user),
+        )
         .route("/_admin/api/users/{id}", axum::routing::get(get_user))
         .route(
             "/_admin/api/users/{id}/update",
@@ -194,7 +197,10 @@ pub(crate) fn router(
             "/_admin/api/users/{id}/delete",
             axum::routing::post(delete_user),
         )
-        .route("/_admin/api/orgs", axum::routing::get(list_orgs))
+        .route(
+            "/_admin/api/orgs",
+            axum::routing::get(list_orgs).post(create_org),
+        )
         .route(
             "/_admin/api/orgs/{id}/update",
             axum::routing::post(update_org),
@@ -659,6 +665,80 @@ async fn get_user(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateUserInput {
+    email: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    org_id: Option<Uuid>,
+    #[serde(default = "default_member_role")]
+    role: OrgRole,
+}
+
+async fn create_user(
+    State(st): State<AdminState>,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    Json(input): Json<CreateUserInput>,
+) -> Result<Json<AdminUserRow>, RpcError> {
+    check_auth(&st, &headers, &extensions, true)?;
+    let email = normalize_email(&input.email)?;
+    let name = input.name.trim().to_string();
+    if name.len() > 200 {
+        return Err(RpcError::bad_request("name is too long"));
+    }
+    let password_hash = match input.password.as_deref() {
+        Some(pw) if !pw.is_empty() => {
+            validate_password(pw)?;
+            hash_password(pw.to_string()).await?
+        }
+        _ => String::new(),
+    };
+
+    let id = Uuid::now_v7();
+    let mut tx = crate::db::begin(&st.pool).await?;
+    sqlx::query(
+        "INSERT INTO northstack_users (id, email, name, password_hash)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(id)
+    .bind(&email)
+    .bind(&name)
+    .bind(&password_hash)
+    .execute(&mut *tx)
+    .await?;
+
+    if let Some(org_id) = input.org_id {
+        let org_exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM northstack_orgs WHERE id = $1)")
+                .bind(org_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        if !org_exists {
+            return Err(RpcError::not_found("organization not found"));
+        }
+        sqlx::query(
+            "INSERT INTO northstack_org_members (org_id, user_id, role)
+             VALUES ($1, $2, $3)",
+        )
+        .bind(org_id)
+        .bind(id)
+        .bind(input.role)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    let user = fetch_admin_user(&st.pool, id)
+        .await?
+        .ok_or_else(|| RpcError::not_found("user not found"))?;
+    Ok(Json(user))
+}
+
+#[derive(Deserialize)]
 struct UpdateUserInput {
     email: String,
     name: String,
@@ -888,6 +968,85 @@ async fn list_orgs(
     .fetch_all(&st.pool)
     .await?;
     Ok(Json(orgs))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateOrgInput {
+    name: String,
+    #[serde(default)]
+    slug: Option<String>,
+    #[serde(default)]
+    owner_email: Option<String>,
+}
+
+async fn create_org(
+    State(st): State<AdminState>,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    Json(input): Json<CreateOrgInput>,
+) -> Result<Json<AdminOrgRow>, RpcError> {
+    check_auth(&st, &headers, &extensions, true)?;
+    let name = input.name.trim().to_string();
+    if name.is_empty() || name.len() > 120 {
+        return Err(RpcError::bad_request(
+            "organization name must be 1..=120 chars",
+        ));
+    }
+    let raw_slug = input
+        .slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&name);
+    let slug = sanitize_slug(raw_slug);
+    if slug.is_empty() || slug.len() > 80 {
+        return Err(RpcError::bad_request(
+            "slug must contain alphanumeric characters",
+        ));
+    }
+    let owner_email = match input
+        .owner_email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(normalize_email(raw)?),
+        None => None,
+    };
+
+    let id = Uuid::now_v7();
+    let mut tx = crate::db::begin(&st.pool).await?;
+    sqlx::query("INSERT INTO northstack_orgs (id, name, slug) VALUES ($1, $2, $3)")
+        .bind(id)
+        .bind(&name)
+        .bind(&slug)
+        .execute(&mut *tx)
+        .await?;
+
+    if let Some(email) = owner_email {
+        let user_id: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM northstack_users WHERE email = $1")
+                .bind(&email)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let user_id =
+            user_id.ok_or_else(|| RpcError::not_found("owner user not found with that email"))?;
+        sqlx::query(
+            "INSERT INTO northstack_org_members (org_id, user_id, role)
+             VALUES ($1, $2, 'owner')",
+        )
+        .bind(id)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    let org = fetch_admin_org(&st.pool, id)
+        .await?
+        .ok_or_else(|| RpcError::not_found("organization not found"))?;
+    Ok(Json(org))
 }
 
 #[derive(Deserialize)]

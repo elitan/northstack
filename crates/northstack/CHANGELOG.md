@@ -10,6 +10,14 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Create users and organizations directly from `/_admin` (`POST /_admin/api/users`
+  and `POST /_admin/api/orgs`): `+ New user` (email, name, optional Argon2id
+  password with one-click generator, optional initial org & role) and `+ New org`
+  (name, auto-generated editable slug, optional initial owner) sheets in the
+  Users & Orgs tab and `⌘K` command dialog.
+
+  **Upgrade:** nothing to do.
+
 - Fixed two CLI/codegen issues:
   - `dep_spec()` in the `northstack` CLI now recognizes `git` dependencies in
     `[workspace.dependencies]` (just like `path` dependencies) and parses the
