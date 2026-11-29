@@ -10,6 +10,15 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Password reset, password change, invite emails, and OAuth 2.0 login (Google /
+  GitHub / custom providers): adds `northstack_accounts` and
+  `northstack_verifications` migrations, `auth.requestPasswordReset`,
+  `auth.resetPassword`, `auth.changePassword`, `auth.providers`, automatic
+  invite email enqueueing in `orgs.invite`, and `GET /auth/oauth/{provider}` +
+  callback routes via `Auth::oauth_google` / `oauth_github` / `oauth_from_env`.
+
+  **Upgrade:** nothing to do.
+
 - Built-in transactional email (`northstack::mail`): adds `northstack_emails`
   migration, `mail::enqueue` (delivered by the built-in `northstack.send_email`
   job), `Mailer` with local DB capture (dev/tests) plus Resend (`RESEND_API_KEY`)

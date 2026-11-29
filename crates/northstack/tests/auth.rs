@@ -595,3 +595,294 @@ async fn orgs_codegen_and_schema_skip() {
     assert!(dir.join("types/OrgInvite.ts").is_file());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn password_reset_and_change_password() {
+    let db = db(&NONE).await;
+    let pool = db.pool();
+    let app = App::<()>::new()
+        .mailer(northstack::Mailer::capture("auth@example.com"))
+        .auth(Auth::new().app_url("https://app.example.com"));
+    let router = app.router((), pool.clone(), Duration::from_secs(30));
+    let session_a = Client::new(router.clone());
+    let session_b = Client::new(router.clone());
+
+    let _: AuthSession = session_a
+        .call(
+            "auth.signup",
+            &json!({ "email": "alice@example.com", "password": "old-password" }),
+        )
+        .await
+        .unwrap();
+    let _: AuthSession = session_b
+        .call(
+            "auth.login",
+            &json!({ "email": "alice@example.com", "password": "old-password" }),
+        )
+        .await
+        .unwrap();
+
+    // Unknown email succeeds silently without enqueueing an email.
+    let (): () = session_a
+        .call(
+            "auth.requestPasswordReset",
+            &json!({ "email": "nobody@example.com" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(app.jobs_ref().run_pending(&pool, ()).await.unwrap(), 0);
+
+    // Known email enqueues a reset email with a token link.
+    let (): () = session_a
+        .call(
+            "auth.requestPasswordReset",
+            &json!({ "email": "alice@example.com" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(app.jobs_ref().run_pending(&pool, ()).await.unwrap(), 1);
+    let sent = northstack::mail::sent(&pool).await.unwrap();
+    assert_eq!(sent.len(), 1);
+    let token = sent[0]
+        .text_body
+        .split("?token=")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+
+    // Resetting password logs in the caller and revokes all older sessions.
+    let resetter = Client::new(router.clone());
+    let session: AuthSession = resetter
+        .call(
+            "auth.resetPassword",
+            &json!({ "token": token, "password": "new-password-1" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(session.user.email, "alice@example.com");
+
+    // Token is single-use.
+    let err = resetter
+        .call::<_, AuthSession>(
+            "auth.resetPassword",
+            &json!({ "token": token, "password": "another-password" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+
+    // Earlier sessions were revoked.
+    assert!(
+        session_a
+            .call::<_, Option<AuthSession>>("auth.me", &())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        session_b
+            .call::<_, Option<AuthSession>>("auth.me", &())
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Old password rejected, new password works, then changePassword works and revokes other sessions.
+    let err = session_a
+        .call::<_, AuthSession>(
+            "auth.login",
+            &json!({ "email": "alice@example.com", "password": "old-password" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Unauthorized);
+    let _: AuthSession = session_a
+        .call(
+            "auth.login",
+            &json!({ "email": "alice@example.com", "password": "new-password-1" }),
+        )
+        .await
+        .unwrap();
+
+    let (): () = resetter
+        .call(
+            "auth.changePassword",
+            &json!({ "currentPassword": "new-password-1", "newPassword": "newer-password-2" }),
+        )
+        .await
+        .unwrap();
+    // resetter stays logged in; session_a was revoked.
+    assert!(
+        resetter
+            .call::<_, Option<AuthSession>>("auth.me", &())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        session_a
+            .call::<_, Option<AuthSession>>("auth.me", &())
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn oauth_google_and_github_end_to_end() {
+    use axum::Json;
+    use axum::routing::{get, post};
+
+    // Mock OAuth server covering both Google (userinfo email) and GitHub (/user/emails).
+    let mock = axum::Router::new()
+        .route(
+            "/token",
+            post(|| async { Json(json!({ "access_token": "tok_123", "token_type": "Bearer" })) }),
+        )
+        .route(
+            "/google/userinfo",
+            get(|| async {
+                Json(json!({
+                    "sub": "google-user-42",
+                    "email": "OAuth@Example.com",
+                    "email_verified": true,
+                    "name": "OAuth User"
+                }))
+            }),
+        )
+        .route(
+            "/github/user",
+            get(|| async { Json(json!({ "id": 999, "login": "octocat", "name": "Octo Cat" })) }),
+        )
+        .route(
+            "/github/emails",
+            get(|| async {
+                Json(json!([
+                    { "email": "unverified@example.com", "primary": false, "verified": false },
+                    { "email": "oauth@example.com", "primary": true, "verified": true }
+                ]))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock).await;
+    });
+    let base = format!("http://{addr}");
+
+    let google = northstack::OAuthProvider {
+        name: "google".into(),
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        auth_url: format!("{base}/google/auth"),
+        token_url: format!("{base}/token"),
+        userinfo_url: format!("{base}/google/userinfo"),
+        emails_url: None,
+        scopes: "openid email profile".into(),
+    };
+    let github = northstack::OAuthProvider {
+        name: "github".into(),
+        client_id: "gid".into(),
+        client_secret: "gsec".into(),
+        auth_url: format!("{base}/github/auth"),
+        token_url: format!("{base}/token"),
+        userinfo_url: format!("{base}/github/user"),
+        emails_url: Some(format!("{base}/github/emails")),
+        scopes: "read:user user:email".into(),
+    };
+
+    let db = db(&NONE).await;
+    let app = App::<()>::new().auth(
+        Auth::new()
+            .app_url("http://localhost:3000")
+            .oauth_provider(google)
+            .oauth_provider(github),
+    );
+    let router = app.router((), db.pool(), Duration::from_secs(30));
+    let client = Client::new(router.clone());
+
+    let providers: Vec<String> = client.call("auth.providers", &()).await.unwrap();
+    assert_eq!(providers, vec!["github", "google"]);
+
+    // 1. Start Google OAuth with a next path.
+    let (status, headers, _) = client
+        .get_response("/auth/oauth/google?next=/dashboard")
+        .await;
+    assert_eq!(status, 302);
+    let loc = headers.get("location").unwrap().to_str().unwrap();
+    assert!(loc.starts_with(&format!("{base}/google/auth?")));
+    let state = loc.split("state=").nth(1).unwrap().to_string();
+
+    // Tampered state is rejected.
+    let (bad_status, _) = client
+        .get("/auth/oauth/google/callback?code=abc&state=wrong")
+        .await;
+    assert_eq!(bad_status, 403);
+
+    // Valid callback creates user, links account, sets session cookie, and redirects to /dashboard.
+    let (cb_status, cb_headers, _) = client
+        .get_response(&format!(
+            "/auth/oauth/google/callback?code=abc&state={state}"
+        ))
+        .await;
+    assert_eq!(cb_status, 302);
+    assert_eq!(
+        cb_headers.get("location").unwrap().to_str().unwrap(),
+        "/dashboard"
+    );
+
+    let me: AuthSession = client
+        .call::<_, Option<AuthSession>>("auth.me", &())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(me.user.email, "oauth@example.com");
+    assert_eq!(me.user.name, "OAuth User");
+
+    // Replaying the same OAuth state is rejected (single-use).
+    let (replay_status, _) = client
+        .get(&format!(
+            "/auth/oauth/google/callback?code=abc&state={state}"
+        ))
+        .await;
+    assert_eq!(replay_status, 403);
+
+    // 2. GitHub OAuth with the same verified email links to the existing user.
+    let gh_client = Client::new(router);
+    let (s2, h2, _) = gh_client
+        .get_response("/auth/oauth/github?next=//evil.com")
+        .await;
+    assert_eq!(s2, 302);
+    let gh_state = h2
+        .get("location")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split("state=")
+        .nth(1)
+        .unwrap()
+        .to_string();
+    let (cb2, cb2_h, _) = gh_client
+        .get_response(&format!(
+            "/auth/oauth/github/callback?code=xyz&state={gh_state}"
+        ))
+        .await;
+    assert_eq!(cb2, 302);
+    // Open redirect "//evil.com" was sanitized back to "/".
+    assert_eq!(cb2_h.get("location").unwrap().to_str().unwrap(), "/");
+
+    let gh_me: AuthSession = gh_client
+        .call::<_, Option<AuthSession>>("auth.me", &())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        gh_me.user.id, me.user.id,
+        "verified email auto-links GitHub to the existing user"
+    );
+
+    server.abort();
+}

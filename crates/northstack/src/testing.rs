@@ -153,14 +153,28 @@ impl Client {
 
     /// GET a path; returns status and body.
     pub async fn get(&self, path: &str) -> (StatusCode, Vec<u8>) {
+        let (status, _headers, body) = self.get_response(path).await;
+        (status, body)
+    }
+
+    /// GET a path; returns status, response headers, and body.
+    pub async fn get_response(&self, path: &str) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
         let mut req = Request::get(path);
         for (k, v) in &self.headers {
             req = req.header(k, v);
         }
-        self.send(req.body(Body::empty()).unwrap()).await
+        self.send_full(req.body(Body::empty()).unwrap()).await
     }
 
-    async fn send(&self, mut req: Request<Body>) -> (StatusCode, Vec<u8>) {
+    async fn send(&self, req: Request<Body>) -> (StatusCode, Vec<u8>) {
+        let (status, _headers, body) = self.send_full(req).await;
+        (status, body)
+    }
+
+    async fn send_full(
+        &self,
+        mut req: Request<Body>,
+    ) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
         if !req.headers().contains_key(COOKIE)
             && let Ok(jar) = self.cookies.lock()
             && !jar.is_empty()
@@ -197,9 +211,10 @@ impl Client {
             }
         }
         let status = res.status();
+        let headers = res.headers().clone();
         let body = axum::body::to_bytes(res.into_body(), usize::MAX)
             .await
             .unwrap();
-        (status, body.to_vec())
+        (status, headers, body.to_vec())
     }
 }

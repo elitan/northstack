@@ -30,6 +30,8 @@ use ts_rs::TS;
 use uuid::Uuid;
 
 use crate::error::RpcError;
+use crate::mail::Email;
+use crate::oauth::OAuthProvider;
 use crate::orgs::{AuthOrg, OrgRole};
 use crate::rpc::{Ctx, Rpc};
 use crate::{RpcResult, ensure};
@@ -38,6 +40,7 @@ const MIN_PASSWORD_LEN: usize = 8;
 const MAX_PASSWORD_LEN: usize = 128;
 const MAX_EMAIL_LEN: usize = 254;
 const MAX_NAME_LEN: usize = 100;
+const PASSWORD_RESET_TTL_SECS: i64 = 3600;
 
 /// Configuration for [`App::auth`](crate::App::auth).
 #[derive(Debug, Clone)]
@@ -48,6 +51,8 @@ pub struct Auth {
     organizations: bool,
     cookie_name: &'static str,
     trusted_origins: Vec<String>,
+    app_url: Option<String>,
+    oauth_providers: Vec<OAuthProvider>,
 }
 
 impl Default for Auth {
@@ -59,6 +64,8 @@ impl Default for Auth {
             organizations: false,
             cookie_name: "ns_session",
             trusted_origins: Vec::new(),
+            app_url: None,
+            oauth_providers: Vec::new(),
         }
     }
 }
@@ -72,6 +79,62 @@ impl Auth {
     /// invites, and `ctx.org()` / `ctx.require_org()`).
     pub fn organizations(mut self) -> Self {
         self.organizations = true;
+        self
+    }
+
+    /// Public base URL of the app (e.g. `"https://app.example.com"`), used for
+    /// OAuth callback URLs, password-reset links, and org invite links.
+    /// Defaults to `APP_URL` env var or the incoming request's `Host`.
+    pub fn app_url(mut self, url: impl Into<String>) -> Self {
+        self.app_url = Some(url.into());
+        self
+    }
+
+    /// Enable "Continue with Google" OAuth (`GET /auth/oauth/google`).
+    pub fn oauth_google(
+        self,
+        client_id: impl Into<String>,
+        client_secret: impl Into<String>,
+    ) -> Self {
+        self.oauth_provider(OAuthProvider::google(client_id, client_secret))
+    }
+
+    /// Enable "Continue with GitHub" OAuth (`GET /auth/oauth/github`).
+    pub fn oauth_github(
+        self,
+        client_id: impl Into<String>,
+        client_secret: impl Into<String>,
+    ) -> Self {
+        self.oauth_provider(OAuthProvider::github(client_id, client_secret))
+    }
+
+    /// Register a custom OAuth 2.0 provider.
+    pub fn oauth_provider(mut self, provider: OAuthProvider) -> Self {
+        self.oauth_providers.retain(|p| p.name != provider.name);
+        self.oauth_providers.push(provider);
+        self
+    }
+
+    /// Enable Google and/or GitHub OAuth whenever `GOOGLE_CLIENT_ID` +
+    /// `GOOGLE_CLIENT_SECRET` or `GITHUB_CLIENT_ID` + `GITHUB_CLIENT_SECRET`
+    /// are set in the environment.
+    pub fn oauth_from_env(mut self) -> Self {
+        if let (Ok(id), Ok(secret)) = (
+            std::env::var("GOOGLE_CLIENT_ID"),
+            std::env::var("GOOGLE_CLIENT_SECRET"),
+        ) && !id.trim().is_empty()
+            && !secret.trim().is_empty()
+        {
+            self = self.oauth_google(id, secret);
+        }
+        if let (Ok(id), Ok(secret)) = (
+            std::env::var("GITHUB_CLIENT_ID"),
+            std::env::var("GITHUB_CLIENT_SECRET"),
+        ) && !id.trim().is_empty()
+            && !secret.trim().is_empty()
+        {
+            self = self.oauth_github(id, secret);
+        }
         self
     }
 
@@ -106,6 +169,44 @@ impl Auth {
 
     pub(crate) fn invite_ttl_duration(&self) -> Duration {
         self.invite_ttl
+    }
+
+    pub(crate) fn session_ttl_duration(&self) -> Duration {
+        self.session_ttl
+    }
+
+    pub(crate) fn cookie_name(&self) -> &'static str {
+        self.cookie_name
+    }
+
+    pub(crate) fn signup_allowed(&self) -> bool {
+        self.allow_signup
+    }
+
+    pub(crate) fn oauth_provider_by_name(&self, name: &str) -> Option<&OAuthProvider> {
+        self.oauth_providers.iter().find(|p| p.name == name)
+    }
+
+    pub(crate) fn oauth_provider_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .oauth_providers
+            .iter()
+            .map(|p| p.name.clone())
+            .collect();
+        names.sort();
+        names
+    }
+
+    pub(crate) fn app_base_url(&self, headers: &HeaderMap) -> String {
+        if let Some(url) = &self.app_url {
+            return url.trim_end_matches('/').to_string();
+        }
+        if let Ok(url) = std::env::var("APP_URL")
+            && !url.trim().is_empty()
+        {
+            return url.trim_end_matches('/').to_string();
+        }
+        crate::oauth::fallback_base_url(headers)
     }
 }
 
@@ -147,6 +248,29 @@ pub struct LoginInput {
     pub password: String,
 }
 
+/// Input to `auth.requestPasswordReset`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestPasswordResetInput {
+    pub email: String,
+}
+
+/// Input to `auth.resetPassword`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetPasswordInput {
+    pub token: String,
+    pub password: String,
+}
+
+/// Input to `auth.changePassword`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangePasswordInput {
+    pub current_password: String,
+    pub new_password: String,
+}
+
 #[derive(Clone)]
 pub(crate) struct AuthContext {
     pub(crate) pool: SqlitePool,
@@ -164,6 +288,10 @@ pub(crate) fn rpc<S: Clone + Send + Sync + 'static>() -> Rpc<S> {
         .mutation("auth.login", login::<S>)
         .mutation("auth.logout", logout::<S>)
         .query("auth.me", me::<S>)
+        .query("auth.providers", providers::<S>)
+        .mutation("auth.requestPasswordReset", request_password_reset::<S>)
+        .mutation("auth.resetPassword", reset_password::<S>)
+        .mutation("auth.changePassword", change_password::<S>)
 }
 
 /// Middleware attached to the router when [`App::auth`](crate::App::auth) is enabled.
@@ -329,6 +457,151 @@ async fn me<S>(ctx: Ctx<S>, _input: ()) -> RpcResult<Option<AuthSession>> {
     Ok(ac.user.map(|user| AuthSession { user, org: ac.org }))
 }
 
+async fn providers<S>(ctx: Ctx<S>, _input: ()) -> RpcResult<Vec<String>> {
+    let ac = auth_ctx(&ctx)?;
+    Ok(ac.config.oauth_provider_names())
+}
+
+async fn request_password_reset<S>(ctx: Ctx<S>, input: RequestPasswordResetInput) -> RpcResult<()> {
+    let ac = auth_ctx(&ctx)?;
+    let email = normalize_email(&input.email)?;
+
+    let user_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM northstack_users WHERE email = $1")
+            .bind(&email)
+            .fetch_optional(&ac.pool)
+            .await?;
+
+    // Always succeed even when the account doesn't exist (no email enumeration).
+    let Some(user_id) = user_id else {
+        return Ok(());
+    };
+
+    let token = random_token();
+    let hash = sha256(token.as_bytes());
+    let expires_at = Utc::now() + chrono::Duration::seconds(PASSWORD_RESET_TTL_SECS);
+    let base = ac.config.app_base_url(&ctx.parts.headers);
+    let link = format!("{base}/reset-password?token={token}");
+
+    let mut tx = crate::db::begin(&ac.pool).await?;
+    sqlx::query(
+        "INSERT INTO northstack_verifications (token_hash, kind, user_id, expires_at)
+         VALUES ($1, 'password_reset', $2, $3)",
+    )
+    .bind(&hash)
+    .bind(user_id)
+    .bind(expires_at)
+    .execute(&mut *tx)
+    .await?;
+    crate::mail::enqueue(
+        &mut *tx,
+        Email::new(
+            &email,
+            "Reset your password",
+            format!("Reset your password using this link (valid for 1 hour):\n\n{link}\n"),
+        ),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn reset_password<S>(ctx: Ctx<S>, input: ResetPasswordInput) -> RpcResult<AuthSession> {
+    let ac = auth_ctx(&ctx)?;
+    let token = input.token.trim();
+    ensure!(!token.is_empty(), "reset token must not be empty");
+    validate_password(&input.password)?;
+    let password_hash = hash_password(input.password).await?;
+    let hash = sha256(token.as_bytes());
+
+    let mut tx = crate::db::begin(&ac.pool).await?;
+    let user_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM northstack_verifications
+         WHERE token_hash = $1 AND kind = 'password_reset'
+           AND expires_at > strftime('%Y-%m-%dT%H:%M:%f+00:00')",
+    )
+    .bind(&hash)
+    .fetch_optional(&mut *tx)
+    .await?
+    .flatten();
+    let Some(user_id) = user_id else {
+        return Err(RpcError::not_found("reset token not found or expired"));
+    };
+
+    let user: AuthUser = sqlx::query_as(
+        "UPDATE northstack_users SET password_hash = $2 WHERE id = $1
+         RETURNING id, email, name, created_at",
+    )
+    .bind(user_id)
+    .bind(&password_hash)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "DELETE FROM northstack_verifications WHERE user_id = $1 AND kind = 'password_reset'",
+    )
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM northstack_sessions WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
+    let org = if ac.config.organizations {
+        crate::orgs::first_org_for_user(&ac.pool, user.id).await?
+    } else {
+        None
+    };
+    let session_token = create_session(
+        &ac.pool,
+        user.id,
+        org.as_ref().map(|o| o.id),
+        ac.config.session_ttl,
+    )
+    .await?;
+    set_session_cookie(&ctx, &ac, &session_token);
+    Ok(AuthSession { user, org })
+}
+
+async fn change_password<S>(ctx: Ctx<S>, input: ChangePasswordInput) -> RpcResult<()> {
+    let ac = auth_ctx(&ctx)?;
+    let user = ctx.require_user()?;
+    ensure!(
+        !input.current_password.is_empty(),
+        "current password must not be empty"
+    );
+    validate_password(&input.new_password)?;
+
+    let current_hash: String =
+        sqlx::query_scalar("SELECT password_hash FROM northstack_users WHERE id = $1")
+            .bind(user.id)
+            .fetch_one(&ac.pool)
+            .await?;
+    if !verify_password(input.current_password, current_hash).await? {
+        return Err(RpcError::unauthorized("current password is incorrect"));
+    }
+    let new_hash = hash_password(input.new_password).await?;
+
+    let mut tx = crate::db::begin(&ac.pool).await?;
+    sqlx::query("UPDATE northstack_users SET password_hash = $2 WHERE id = $1")
+        .bind(user.id)
+        .bind(&new_hash)
+        .execute(&mut *tx)
+        .await?;
+    // Revoke all other sessions for this user.
+    if let Some(hash) = &ac.session_token_hash {
+        sqlx::query("DELETE FROM northstack_sessions WHERE user_id = $1 AND token_hash <> $2")
+            .bind(user.id)
+            .bind(hash)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 // --- database helpers --------------------------------------------------------
 
 #[derive(sqlx::FromRow)]
@@ -417,7 +690,7 @@ async fn lookup_session(
     }))
 }
 
-async fn create_session(
+pub(crate) async fn create_session(
     pool: &SqlitePool,
     user_id: Uuid,
     active_org_id: Option<Uuid>,
@@ -448,8 +721,8 @@ async fn delete_session(pool: &SqlitePool, token_hash: &[u8]) -> sqlx::Result<()
     Ok(())
 }
 
-/// Delete expired sessions and organization invites. Called periodically by the
-/// worker cleanup loop.
+/// Delete expired sessions, invites, and verifications. Called periodically by
+/// the worker cleanup loop.
 pub(crate) async fn cleanup_expired(pool: &SqlitePool) -> sqlx::Result<u64> {
     let sessions = sqlx::query(
         "DELETE FROM northstack_sessions
@@ -465,7 +738,14 @@ pub(crate) async fn cleanup_expired(pool: &SqlitePool) -> sqlx::Result<u64> {
     .execute(pool)
     .await?
     .rows_affected();
-    Ok(sessions + invites)
+    let verifications = sqlx::query(
+        "DELETE FROM northstack_verifications
+         WHERE expires_at <= strftime('%Y-%m-%dT%H:%M:%f+00:00')",
+    )
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(sessions + invites + verifications)
 }
 
 // --- password & token crypto -------------------------------------------------
@@ -570,7 +850,7 @@ fn validate_name(name: &str) -> RpcResult<&str> {
 
 // --- cookies & CSRF ----------------------------------------------------------
 
-fn extract_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub(crate) fn extract_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     for header in headers.get_all(COOKIE) {
         let Ok(raw) = header.to_str() else { continue };
         for part in raw.split(';') {
@@ -608,7 +888,7 @@ fn clear_session_cookie<S>(ctx: &Ctx<S>, ac: &AuthContext) {
     }
 }
 
-fn should_set_secure(headers: &HeaderMap, scheme: Option<&str>) -> bool {
+pub(crate) fn should_set_secure(headers: &HeaderMap, scheme: Option<&str>) -> bool {
     if scheme == Some("https") {
         return true;
     }
@@ -623,6 +903,18 @@ fn should_set_secure(headers: &HeaderMap, scheme: Option<&str>) -> bool {
         return false;
     };
     !is_loopback_host(host)
+}
+
+pub(crate) fn request_base_url(headers: &HeaderMap) -> String {
+    let Some(host) = request_host(headers) else {
+        return "http://localhost:3000".to_string();
+    };
+    let scheme = if should_set_secure(headers, None) {
+        "https"
+    } else {
+        "http"
+    };
+    format!("{scheme}://{host}")
 }
 
 fn request_host(headers: &HeaderMap) -> Option<&str> {

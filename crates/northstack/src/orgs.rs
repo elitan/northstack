@@ -410,6 +410,10 @@ async fn invite<S>(ctx: Ctx<S>, input: InviteMemberInput) -> RpcResult<OrgInvite
         + chrono::Duration::from_std(ac.config.invite_ttl_duration())
             .unwrap_or_else(|_| chrono::Duration::days(7));
 
+    let base = ac.config.app_base_url(&ctx.parts.headers);
+    let link = format!("{base}/accept-invite?token={token}");
+
+    let mut tx = crate::db::begin(&ac.pool).await?;
     sqlx::query(
         "INSERT INTO northstack_org_invites (token_hash, org_id, email, role, invited_by, expires_at)
          VALUES ($1, $2, $3, $4, $5, $6)",
@@ -420,8 +424,26 @@ async fn invite<S>(ctx: Ctx<S>, input: InviteMemberInput) -> RpcResult<OrgInvite
     .bind(role)
     .bind(user.id)
     .bind(expires_at)
-    .execute(&ac.pool)
+    .execute(&mut *tx)
     .await?;
+    crate::mail::enqueue(
+        &mut *tx,
+        crate::mail::Email::new(
+            &email,
+            format!("You're invited to join {}", org.name),
+            format!(
+                "You've been invited to join {} as {}.\n\nAccept your invitation:\n{link}\n",
+                org.name,
+                match role {
+                    OrgRole::Owner => "owner",
+                    OrgRole::Admin => "admin",
+                    OrgRole::Member => "member",
+                }
+            ),
+        ),
+    )
+    .await?;
+    tx.commit().await?;
 
     Ok(OrgInvite {
         token,

@@ -212,6 +212,7 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
             router = router.merge(extra.with_state(state));
         }
         if let Some(auth) = self.auth.clone() {
+            router = router.merge(crate::oauth::router(pool.clone(), auth.clone()));
             let auth_pool = pool.clone();
             router = router.layer(axum::middleware::from_fn(move |req, next| {
                 crate::auth::middleware(auth_pool.clone(), auth.clone(), req, next)
