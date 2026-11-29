@@ -24,7 +24,8 @@ version's section (`python3 scripts/release.py`).
   unnecessary Suspense fallback flashes on filter/search changes), install headless
   Chromium (`--only-shell`) in `just e2e` when running headless, overlap
   frontend/format (and optional `--e2e`) checks with Cargo lint/test in
-  `just verify` / `just ci`, support `E2E_SKIP_BUILD=1` and faster readiness
+  `just verify` / `just ci`, skip `rustdoc --test` when no workspace crate has
+  runnable doctests, support `E2E_SKIP_BUILD=1` and faster readiness
   polling in `just e2e`, and optimize `.github/workflows/ci.yml` with `mold`,
   `CARGO_PROFILE_DEV_DEBUG=0`, multi-tier Rust caching with content-hashed
   mtime restoration, Playwright caching, and overlapped E2E.

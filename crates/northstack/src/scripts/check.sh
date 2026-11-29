@@ -195,9 +195,45 @@ if [[ $RELOAD == 1 && -f .dev/active ]]; then
     "$NORTHSTACK" dev reload
 fi
 
+# `cargo test --workspace` always spawns `rustdoc --test` for every library
+# crate even when all doc blocks are `ignore` or non-Rust, which adds 10s+ on
+# Rust 1.95+. Include `--doc` whenever any workspace source contains a runnable
+# or compileable doctest (or block/attribute doc comment); otherwise run
+# `--lib --bins --tests`.
+has_doctests() {
+  local files=() f
+  while IFS= read -r f; do
+    files+=("$f")
+  done < <(find . -path './target' -prune -o -path '*/node_modules' -prune -o -path '*/src/*' -name '*.rs' -print 2>/dev/null)
+  [[ ${#files[@]} -eq 0 ]] && return 1
+  awk '
+    FNR == 1 { in_fence = 0 }
+    /^[[:space:]]*\/(\*\*|\*!)/ || /#\[!?doc[[:space:]]*=/ { found = 1; exit }
+    /^[[:space:]]*\/\/[\/!][[:space:]]*(```|~~~)/ {
+      if (!in_fence) {
+        in_fence = 1
+        tag = $0
+        sub(/^[[:space:]]*\/\/[\/!][[:space:]]*(```|~~~)[[:space:]]*/, "", tag)
+        sub(/[[:space:]]*$/, "", tag)
+        if (tag !~ /(^|,)ignore(,|$)/ && tag !~ /^(text|plain|sql|sh|bash|shell|zsh|json|toml|yaml|yml|ts|tsx|js|jsx|html|css|http|md|markdown|diff|console|env|dockerfile)$/) {
+          found = 1; exit
+        }
+      } else {
+        in_fence = 0
+      }
+    }
+    END { exit !found }
+  ' "${files[@]}"
+}
+
+TEST_ARGS=(--workspace)
+if ! has_doctests; then
+  TEST_ARGS+=(--lib --bins --tests)
+fi
+
 step test \
   "A test failed. Read the assertion above, fix the code (or the test if the behavior change is intended)." \
-  cargo test -q --workspace
+  cargo test -q "${TEST_ARGS[@]}"
 
 # The offline query cache (.sqlx/) is built against a freshly migrated
 # database, never the dev one: sqlx records some types from the rows it finds
