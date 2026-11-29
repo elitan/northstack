@@ -103,12 +103,35 @@ fn ts_config(types_dir: &Path) -> Config {
 }
 
 impl<S: Clone + Send + Sync + 'static> Rpc<S> {
-    /// Write the TypeScript client into `dir`, replacing previous output.
+    /// Write the TypeScript client into `dir`, updating only changed files and
+    /// removing stale ones so running dev servers aren't disrupted.
     pub fn generate_ts(&self, dir: impl AsRef<Path>) -> anyhow::Result<()> {
         let dir = dir.as_ref();
-        if dir.exists() {
-            std::fs::remove_dir_all(dir)?;
+        let tmp = TempDir::new("northstack-ts-gen")?;
+        self.write_ts_tree(&tmp.0)?;
+        let expected = read_tree(&tmp.0)?;
+        let actual = read_tree(dir).unwrap_or_default();
+
+        std::fs::create_dir_all(dir)?;
+        for (rel, content) in &expected {
+            if actual.get(rel) != Some(content) {
+                let path = dir.join(rel);
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&path, content)?;
+            }
         }
+        for rel in actual.keys() {
+            if !expected.contains_key(rel) {
+                let _ = std::fs::remove_file(dir.join(rel));
+            }
+        }
+        remove_empty_dirs(dir, dir);
+        Ok(())
+    }
+
+    fn write_ts_tree(&self, dir: &Path) -> anyhow::Result<()> {
         let types_dir = dir.join("types");
         std::fs::create_dir_all(&types_dir)?;
         let cfg = ts_config(&types_dir);
@@ -175,7 +198,7 @@ impl<S: Clone + Send + Sync + 'static> Rpc<S> {
     }
 
     /// `api.ts`: a nested object mirroring procedure names, so the frontend
-    /// writes `api.notes.list.useSuspenseQuery(...)`.
+    /// writes `api.notes.list.useQuery(...)`.
     fn api_ts(&self) -> String {
         #[derive(Default)]
         struct Node {
@@ -254,11 +277,9 @@ impl<S: Clone + Send + Sync + 'static> Rpc<S> {
     /// Returns an error describing the difference if the generated client in
     /// `dir` is out of date. Use it in a test so CI catches type drift.
     pub fn check_ts(&self, dir: impl AsRef<Path>) -> anyhow::Result<()> {
-        let tmp =
-            std::env::temp_dir().join(format!("northstack-ts-check-{}", uuid::Uuid::new_v4()));
-        self.generate_ts(&tmp)?;
-        let expected = read_tree(&tmp)?;
-        let _ = std::fs::remove_dir_all(&tmp);
+        let tmp = TempDir::new("northstack-ts-check")?;
+        self.write_ts_tree(&tmp.0)?;
+        let expected = read_tree(&tmp.0)?;
         let actual = read_tree(dir.as_ref()).unwrap_or_default();
         if expected != actual {
             let mut diff = Vec::new();
@@ -273,6 +294,37 @@ impl<S: Clone + Send + Sync + 'static> Rpc<S> {
             );
         }
         Ok(())
+    }
+}
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(prefix: &str) -> anyhow::Result<Self> {
+        let path = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn remove_empty_dirs(root: &Path, dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            remove_empty_dirs(root, &path);
+        }
+    }
+    if dir != root {
+        let _ = std::fs::remove_dir(dir);
     }
 }
 

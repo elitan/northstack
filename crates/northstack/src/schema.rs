@@ -132,6 +132,7 @@ impl Schema {
             .bind(&t.name)
             .fetch_all(pool)
             .await?;
+            let pk_count = rows.iter().filter(|r| r.pk > 0).count();
             let mut columns = Vec::new();
             for c in rows {
                 // 1 = hidden column of a virtual table; 2/3 = generated columns (kept).
@@ -143,7 +144,9 @@ impl Schema {
                     Some(values) => Ty::Enum(values),
                     None => map_type(&c.ty),
                 };
-                let integer_pk = c.pk > 0 && c.ty.eq_ignore_ascii_case("INTEGER");
+                // Only a single-column `INTEGER PRIMARY KEY` is a ROWID alias
+                // (implicitly NOT NULL); composite integer PKs can be NULL in SQLite.
+                let integer_pk = pk_count == 1 && c.pk == 1 && c.ty.eq_ignore_ascii_case("INTEGER");
                 columns.push(Column {
                     not_null: c.notnull || integer_pk,
                     comment: info.and_then(|i| i.comment.clone()),

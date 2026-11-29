@@ -62,3 +62,26 @@ fn imports_only_what_api_uses() {
     let api = api_for(Rpc::new().query("me", noop));
     assert!(api.contains("import { query } from \"./react\";"), "{api}");
 }
+
+#[test]
+fn removes_stale_files_and_keeps_unchanged_files() {
+    let dir = std::env::temp_dir().join(format!(
+        "northstack-codegen-{}",
+        northstack::uuid::Uuid::new_v4()
+    ));
+    let rpc = Rpc::<()>::new().query("me", noop);
+    rpc.generate_ts(&dir).unwrap();
+    let stale = dir.join("types/OldType.ts");
+    std::fs::write(&stale, "// stale").unwrap();
+    let client_path = dir.join("client.ts");
+    let before = std::fs::metadata(&client_path).unwrap().modified().unwrap();
+
+    rpc.generate_ts(&dir).unwrap();
+    assert!(!stale.exists(), "stale file should be removed");
+    assert_eq!(
+        std::fs::metadata(&client_path).unwrap().modified().unwrap(),
+        before,
+        "unchanged file should not be rewritten"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

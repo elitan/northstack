@@ -198,3 +198,11 @@ async fn empty_schema_has_no_unused_imports() {
     assert!(!src.contains("use serde"), "unexpected imports:\n{src}");
     assert!(!src.contains("use ts_rs"), "unexpected imports:\n{src}");
 }
+
+#[tokio::test]
+async fn composite_integer_primary_key_respects_nullability() {
+    let db = with("CREATE TABLE pairs (a INTEGER, b INTEGER NOT NULL, PRIMARY KEY (a, b));").await;
+    let src = render(&db).await.unwrap();
+    assert!(src.contains("pub a: Option<i64>,"), "{src}");
+    assert!(src.contains("pub b: i64,"), "{src}");
+}

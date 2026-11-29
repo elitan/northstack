@@ -205,7 +205,7 @@ impl<S: Clone + Send + Sync + 'static> Jobs<S> {
                 Ok(p) => p,
                 Err(e) => {
                     let msg = format!("payload is not valid JSON: {e}");
-                    if let Err(e) = mark_dead(pool, job.id, &msg).await {
+                    if let Err(e) = mark_dead(pool, job.id, job.attempts, &msg).await {
                         tracing::error!(error = %e, job_id = job.id, "failed to mark job dead");
                     }
                     tracing::error!(job_id = job.id, kind = %job.kind, "{msg}");
@@ -228,7 +228,7 @@ impl<S: Clone + Send + Sync + 'static> Jobs<S> {
         } else {
             // Unknown kind: retrying won't help.
             let msg = format!("no handler registered for kind {:?}", job.kind);
-            if let Err(e) = mark_dead(pool, job.id, &msg).await {
+            if let Err(e) = mark_dead(pool, job.id, job.attempts, &msg).await {
                 tracing::error!(error = %e, job_id = job.id, "failed to mark job dead");
             }
             tracing::error!(job_id = job.id, kind = %job.kind, "{msg}");
@@ -238,17 +238,17 @@ impl<S: Clone + Send + Sync + 'static> Jobs<S> {
         let result = match outcome {
             Ok(()) => {
                 tracing::info!(job_id = job.id, kind = %job.kind, "job done");
-                mark_done(pool, job.id).await
+                mark_done(pool, job.id, job.attempts).await
             }
             Err(err) => {
                 let msg = format!("{err:#}");
                 if job.attempts >= job.max_attempts {
                     tracing::error!(job_id = job.id, kind = %job.kind, error = %msg, "job dead");
-                    mark_dead(pool, job.id, &msg).await
+                    mark_dead(pool, job.id, job.attempts, &msg).await
                 } else {
                     let delay = backoff(job.attempts);
                     tracing::warn!(job_id = job.id, kind = %job.kind, error = %msg, retry_in_s = delay.as_secs(), "job failed; will retry");
-                    mark_retry(pool, job.id, &msg, delay).await
+                    mark_retry(pool, job.id, job.attempts, &msg, delay).await
                 }
             }
         };
@@ -313,27 +313,35 @@ async fn claim(pool: &SqlitePool, limit: i64) -> sqlx::Result<Vec<ClaimedJob>> {
     .await
 }
 
-async fn mark_done(pool: &SqlitePool, id: i64) -> sqlx::Result<()> {
+async fn mark_done(pool: &SqlitePool, id: i64, attempts: i32) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE northstack_jobs SET status = 'done', locked_until = NULL, last_error = NULL,
              finished_at = strftime('%Y-%m-%dT%H:%M:%f+00:00'),
              updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00')
-         WHERE id = $1",
+         WHERE id = $1 AND status = 'running' AND attempts = $2",
     )
     .bind(id)
+    .bind(attempts)
     .execute(pool)
     .await
     .map(|_| ())
 }
 
-async fn mark_retry(pool: &SqlitePool, id: i64, error: &str, delay: Duration) -> sqlx::Result<()> {
+async fn mark_retry(
+    pool: &SqlitePool,
+    id: i64,
+    attempts: i32,
+    error: &str,
+    delay: Duration,
+) -> sqlx::Result<()> {
     sqlx::query(
-        "UPDATE northstack_jobs SET status = 'queued', locked_until = NULL, last_error = $2,
-             run_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+' || $3 || ' seconds'),
+        "UPDATE northstack_jobs SET status = 'queued', locked_until = NULL, last_error = $3,
+             run_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+' || $4 || ' seconds'),
              updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00')
-         WHERE id = $1",
+         WHERE id = $1 AND status = 'running' AND attempts = $2",
     )
     .bind(id)
+    .bind(attempts)
     .bind(error)
     .bind(delay.as_secs() as i64)
     .execute(pool)
@@ -341,14 +349,15 @@ async fn mark_retry(pool: &SqlitePool, id: i64, error: &str, delay: Duration) ->
     .map(|_| ())
 }
 
-async fn mark_dead(pool: &SqlitePool, id: i64, error: &str) -> sqlx::Result<()> {
+async fn mark_dead(pool: &SqlitePool, id: i64, attempts: i32, error: &str) -> sqlx::Result<()> {
     sqlx::query(
-        "UPDATE northstack_jobs SET status = 'dead', locked_until = NULL, last_error = $2,
+        "UPDATE northstack_jobs SET status = 'dead', locked_until = NULL, last_error = $3,
              finished_at = strftime('%Y-%m-%dT%H:%M:%f+00:00'),
              updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00')
-         WHERE id = $1",
+         WHERE id = $1 AND status = 'running' AND attempts = $2",
     )
     .bind(id)
+    .bind(attempts)
     .bind(error)
     .execute(pool)
     .await

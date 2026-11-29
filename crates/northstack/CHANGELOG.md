@@ -10,6 +10,15 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- `gen-db` only treats single-column `INTEGER PRIMARY KEY` as implicitly
+  `NOT NULL` (composite integer primary keys now respect nullability); job
+  completion/retry/dead updates now check the attempt number so a stale worker
+  whose lease expired cannot overwrite a reclaimed attempt; `gen-ts` now writes
+  into a staging directory and only updates changed files so `just check`
+  doesn't disrupt a running Vite server or leave `web/northstack/` half-written.
+
+  **Upgrade:** nothing to do.
+
 - `App::run` now binds the HTTP listener before starting background workers and
   cron, and supports IPv6 `HOST` addresses (`::`, `::1`); `Cron::run` no longer
   skips consecutive 1-second slots or delays shutdown by 1 s; the missing-frontend

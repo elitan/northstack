@@ -639,3 +639,69 @@ async fn cron_runs_consecutive_slots_and_stops_promptly() {
         "cron did not stop promptly on shutdown"
     );
 }
+
+/// If a slow worker's lease expires and another worker reclaims and finishes
+/// the job, the stale worker's late failure must not overwrite the job's state.
+#[tokio::test]
+async fn stale_attempt_does_not_overwrite_reclaimed_job() {
+    let db = setup().await;
+    let pool = db.pool();
+
+    #[derive(Serialize, Deserialize)]
+    struct SlowThenFail;
+    impl Job for SlowThenFail {
+        const KIND: &'static str = "test.slow_then_fail";
+        const MAX_ATTEMPTS: i32 = 2;
+    }
+
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+    let (finish_tx, finish_rx) = tokio::sync::oneshot::channel::<()>();
+    let started_tx = Arc::new(tokio::sync::Mutex::new(Some(started_tx)));
+    let finish_rx = Arc::new(tokio::sync::Mutex::new(Some(finish_rx)));
+
+    let attempt_one_jobs = Jobs::new().register(move |_s: State, _j: SlowThenFail| {
+        let started_tx = started_tx.clone();
+        let finish_rx = finish_rx.clone();
+        async move {
+            if let Some(tx) = started_tx.lock().await.take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = finish_rx.lock().await.take() {
+                let _ = rx.await;
+            }
+            anyhow::bail!("stale attempt failed")
+        }
+    });
+    let attempt_two_jobs = Jobs::new().register(|_s: State, _j: SlowThenFail| async { Ok(()) });
+
+    let id = northstack::enqueue(&pool, &SlowThenFail).await.unwrap();
+    let pool1 = pool.clone();
+    let s1 = state(&pool);
+    let first = tokio::spawn(async move { attempt_one_jobs.run_pending(&pool1, s1).await });
+
+    // Wait until attempt 1 is actively running, then expire its lease and let attempt 2 finish.
+    started_rx.await.unwrap();
+    sqlx::query(
+        "UPDATE northstack_jobs
+         SET locked_until = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-1 seconds')
+         WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        attempt_two_jobs
+            .run_pending(&pool, state(&pool))
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(status_of(&pool, id).await.0, "done");
+
+    // Now let attempt 1 finish with an error; the job must remain done.
+    let _ = finish_tx.send(());
+    first.await.unwrap().unwrap();
+    let (status, attempts, err) = status_of(&pool, id).await;
+    assert_eq!((status.as_str(), attempts, err), ("done", 2, None));
+}
