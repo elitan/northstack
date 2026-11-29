@@ -507,9 +507,60 @@ pub async fn name(ctx: Ctx<AppState>, input: In) -> RpcResult<Out>
   `#[serde(default)] #[ts(optional)] pub field: Option<T>`. Ids are `Uuid`
   (a `string` in TypeScript). Invalid JSON is a `BAD_REQUEST`.
 - `ctx.state` is your `AppState`. `ctx.header("name")` reads a request header.
-  `ctx.ext::<T>()` / `ctx.require::<T>()` read a value placed in request
-  extensions (`require` returns `UNAUTHORIZED` when it's missing; this is the
-  hook for authentication).
+  `ctx.user()` / `ctx.require_user()` and `ctx.org()` / `ctx.require_org()`
+  read the authenticated user and active organization when [Authentication and
+  organizations](#authentication-and-organizations) is enabled. `ctx.ext::<T>()`
+  / `ctx.require::<T>()` read custom values placed in request extensions.
+
+### Authentication and organizations
+
+Enable built-in cookie-session authentication in `server/src/lib.rs`:
+
+```rust
+use northstack::{App, Auth};
+
+App::new()
+    .auth(Auth::new())                 // users + sessions
+// or with multi-tenant workspaces:
+App::new()
+    .auth(Auth::new().organizations()) // + orgs, roles, active org on session
+```
+
+- Passwords are hashed with Argon2id on the CPU pool. Sessions are stored in
+  `northstack_sessions` (SHA-256 hash only), sent as `HttpOnly; SameSite=Lax`
+  cookies (`Secure` outside localhost), and protected by an `Origin` check on
+  `POST /rpc/*`.
+- Built-in procedures (generated into `api.auth.*` automatically):
+  `auth.signup`, `auth.login`, `auth.logout`, and `auth.me` (returns
+  `Option<AuthSession>` with `{ user, org }`).
+- When `.organizations()` is enabled, `api.orgs.*` is also registered:
+  `orgs.list`, `orgs.create`, `orgs.setActive`, `orgs.members`,
+  `orgs.updateRole`, `orgs.removeMember`, `orgs.invite`, and
+  `orgs.acceptInvite`.
+- In procedures:
+
+```rust
+pub async fn list(ctx: Ctx<AppState>, _input: ()) -> RpcResult<Vec<Project>> {
+    let org = ctx.require_org()?; // UNAUTHORIZED if logged out, FORBIDDEN if no active org
+    Ok(db::list_for_org(&ctx.state.db, org.id).await?)
+}
+
+pub async fn delete(ctx: Ctx<AppState>, input: ProjectId) -> RpcResult<()> {
+    let org = ctx.require_org()?;
+    org.require_role(northstack::OrgRole::Admin)?; // Owner > Admin > Member
+    db::delete(&ctx.state.db, org.id, input.id).await?;
+    Ok(())
+}
+```
+
+- Tenant-scoped tables add `org_id UUID NOT NULL REFERENCES northstack_orgs(id) ON DELETE CASCADE`.
+  For user-owned data without orgs, reference `northstack_users(id)` and use
+  `ctx.require_user()?`.
+- On the frontend, if a `/login` page exists (`app/login/page.tsx`), any query
+  returning `UNAUTHORIZED` redirects to `/login?next=<current>`. Protect a
+  section with a nested `layout.tsx` that checks `api.auth.me.useQuery(null)`.
+- In integration tests, `testing::Client` keeps a cookie jar automatically, so
+  calling `client.call("auth.signup", ...)` authenticates subsequent requests.
 
 ### Errors
 
@@ -951,10 +1002,9 @@ of them should change.
 
 ## Not built yet
 
-- **Authentication.** Planned: a native Rust solution with a typed
-  `ctx.user()` in procedures and a protected layout route in React. Until then,
-  `ctx.require::<T>()` is the hook, but there is no built-in middleware to
-  populate it.
+- **OAuth & magic links.** Email + password authentication and organizations
+  are built in ([Authentication and organizations](#authentication-and-organizations));
+  OAuth providers (Google/GitHub) and magic links / password resets are planned.
 - **Backups.** Planned: a built-in snapshot (`VACUUM INTO`) uploaded to
   S3-compatible storage on a schedule. Until then, use Litestream or copy a
   `VACUUM INTO` snapshot yourself.

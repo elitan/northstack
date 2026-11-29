@@ -10,6 +10,15 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Built-in organizations/workspaces (`Auth::new().organizations()`): adds
+  `northstack_orgs`, `northstack_org_members`, and `northstack_org_invites`
+  migrations, `active_org_id` on sessions, `ctx.org()`/`ctx.require_org()` and
+  `org.require_role(...)`, and typed `orgs.list`/`orgs.create`/`orgs.setActive`/
+  `orgs.members`/`orgs.updateRole`/`orgs.removeMember`/`orgs.invite`/
+  `orgs.acceptInvite` procedures.
+
+  **Upgrade:** nothing to do.
+
 - Built-in authentication (`App::auth(Auth::new())`): adds `northstack_users`
   and `northstack_sessions` migrations, Argon2id password hashing on the CPU
   pool, database-backed `HttpOnly; SameSite=Lax` session cookies, `Origin` CSRF

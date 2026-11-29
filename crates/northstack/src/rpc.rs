@@ -28,6 +28,7 @@ use ts_rs::TS;
 use crate::auth::AuthUser;
 use crate::codegen::TsInfo;
 use crate::error::RpcError;
+use crate::orgs::AuthOrg;
 
 /// Request context passed to every procedure.
 pub struct Ctx<S> {
@@ -61,6 +62,20 @@ impl<S> Ctx<S> {
     pub fn require_user(&self) -> Result<AuthUser, RpcError> {
         self.user()
             .ok_or_else(|| RpcError::unauthorized("not authenticated"))
+    }
+
+    /// The active organization for this session, if any (requires
+    /// [`Auth::organizations`](crate::Auth::organizations)).
+    pub fn org(&self) -> Option<AuthOrg> {
+        self.ext::<AuthOrg>()
+    }
+
+    /// The active organization, or `UNAUTHORIZED` (if not logged in) /
+    /// `FORBIDDEN` (if no active organization is selected).
+    pub fn require_org(&self) -> Result<AuthOrg, RpcError> {
+        let _ = self.require_user()?;
+        self.org()
+            .ok_or_else(|| RpcError::forbidden("no active organization"))
     }
 
     /// Header value as a string, if present and valid UTF-8.

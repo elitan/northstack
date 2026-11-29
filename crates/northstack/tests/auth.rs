@@ -3,7 +3,10 @@
 use std::time::Duration;
 
 use northstack::testing::{Client, TestDb, db};
-use northstack::{App, Auth, AuthSession, AuthUser, Ctx, ErrorCode, Rpc, RpcResult};
+use northstack::{
+    App, Auth, AuthOrg, AuthSession, AuthUser, Ctx, ErrorCode, OrgInvite, OrgMember, OrgRole, Rpc,
+    RpcResult,
+};
 use serde_json::json;
 use sqlx::migrate::Migrator;
 
@@ -17,12 +20,24 @@ async fn whoami(ctx: Ctx<()>, _input: ()) -> RpcResult<Option<AuthUser>> {
     Ok(ctx.user())
 }
 
+async fn active_org(ctx: Ctx<()>, _input: ()) -> RpcResult<AuthOrg> {
+    ctx.require_org()
+}
+
+async fn admin_only(ctx: Ctx<()>, _input: ()) -> RpcResult<AuthOrg> {
+    let org = ctx.require_org()?;
+    org.require_role(OrgRole::Admin)?;
+    Ok(org)
+}
+
 async fn setup_with(auth: Auth) -> (TestDb, axum::Router, Client) {
     let db = db(&NONE).await;
     let app = App::new().auth(auth).rpc(
         Rpc::new()
             .query("app.secret", secret)
-            .query("app.whoami", whoami),
+            .query("app.whoami", whoami)
+            .query("app.activeOrg", active_org)
+            .query("app.adminOnly", admin_only),
     );
     let router = app.router((), db.pool(), Duration::from_secs(30));
     let client = Client::new(router.clone());
@@ -273,5 +288,310 @@ async fn auth_codegen_and_schema_skip() {
     assert!(api.contains("me: query(\"auth.me\")"), "{api}");
     assert!(dir.join("types/AuthUser.ts").is_file());
     assert!(dir.join("types/AuthSession.ts").is_file());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn orgs_create_switch_and_login_default() {
+    let (_db, router, alice) = setup_with(Auth::new().organizations()).await;
+    let bob = Client::new(router.clone());
+
+    // Unauthenticated require_org -> UNAUTHORIZED.
+    let err = alice
+        .call::<_, AuthOrg>("app.activeOrg", &())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Unauthorized);
+
+    let _: AuthSession = alice
+        .call(
+            "auth.signup",
+            &json!({ "email": "alice@example.com", "password": "password123", "name": "Alice" }),
+        )
+        .await
+        .unwrap();
+    let _: AuthSession = bob
+        .call(
+            "auth.signup",
+            &json!({ "email": "bob@example.com", "password": "password123", "name": "Bob" }),
+        )
+        .await
+        .unwrap();
+
+    // Logged in without an org -> FORBIDDEN.
+    let err = alice
+        .call::<_, AuthOrg>("app.activeOrg", &())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Forbidden);
+
+    // Create first org: becomes active, caller is owner, slug derived.
+    let acme: AuthOrg = alice
+        .call("orgs.create", &json!({ "name": "Acme Corp" }))
+        .await
+        .unwrap();
+    assert_eq!(acme.slug, "acme-corp");
+    assert_eq!(acme.role, OrgRole::Owner);
+
+    let active: AuthOrg = alice.call("app.activeOrg", &()).await.unwrap();
+    assert_eq!(active, acme);
+
+    // Another user creating an org with the same name gets a unique suffixed slug.
+    let bob_acme: AuthOrg = bob
+        .call("orgs.create", &json!({ "name": "Acme Corp" }))
+        .await
+        .unwrap();
+    assert_ne!(bob_acme.slug, acme.slug);
+    assert!(bob_acme.slug.starts_with("acme-corp-"));
+
+    // Explicit duplicate slug -> CONFLICT.
+    let err = alice
+        .call::<_, AuthOrg>(
+            "orgs.create",
+            &json!({ "name": "Dup", "slug": "acme-corp" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict);
+
+    // Create second org and switch back and forth.
+    let beta: AuthOrg = alice
+        .call("orgs.create", &json!({ "name": "Beta", "slug": "beta" }))
+        .await
+        .unwrap();
+    assert_eq!(
+        alice
+            .call::<_, AuthOrg>("app.activeOrg", &())
+            .await
+            .unwrap(),
+        beta
+    );
+    let all: Vec<AuthOrg> = alice.call("orgs.list", &()).await.unwrap();
+    assert_eq!(all, vec![acme.clone(), beta.clone()]);
+
+    let switched: AuthOrg = alice
+        .call("orgs.setActive", &json!({ "orgId": acme.id }))
+        .await
+        .unwrap();
+    assert_eq!(switched, acme);
+    assert_eq!(
+        alice
+            .call::<_, AuthOrg>("app.activeOrg", &())
+            .await
+            .unwrap(),
+        acme
+    );
+
+    // Non-member cannot switch into Alice's org.
+    let err = bob
+        .call::<_, AuthOrg>("orgs.setActive", &json!({ "orgId": acme.id }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Forbidden);
+
+    // Logout and login again: first org is selected automatically.
+    let (): () = alice.call("auth.logout", &()).await.unwrap();
+    let logged_in: AuthSession = alice
+        .call(
+            "auth.login",
+            &json!({ "email": "alice@example.com", "password": "password123" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(logged_in.org, Some(acme));
+}
+
+#[tokio::test]
+async fn orgs_invites_roles_last_owner_and_live_revocation() {
+    let (db, router, alice) = setup_with(Auth::new().organizations()).await;
+    let bob = Client::new(router.clone());
+    let carol = Client::new(router);
+
+    let alice_s: AuthSession = alice
+        .call(
+            "auth.signup",
+            &json!({ "email": "alice@example.com", "password": "password123", "name": "Alice" }),
+        )
+        .await
+        .unwrap();
+    let bob_s: AuthSession = bob
+        .call(
+            "auth.signup",
+            &json!({ "email": "bob@example.com", "password": "password123", "name": "Bob" }),
+        )
+        .await
+        .unwrap();
+    let _: AuthSession = carol
+        .call(
+            "auth.signup",
+            &json!({ "email": "carol@example.com", "password": "password123", "name": "Carol" }),
+        )
+        .await
+        .unwrap();
+
+    let acme: AuthOrg = alice
+        .call("orgs.create", &json!({ "name": "Acme" }))
+        .await
+        .unwrap();
+
+    // Invite Bob as a member.
+    let invite: OrgInvite = alice
+        .call("orgs.invite", &json!({ "email": "BOB@example.com" }))
+        .await
+        .unwrap();
+    assert_eq!(invite.email, "bob@example.com");
+    assert_eq!(invite.role, OrgRole::Member);
+
+    // Carol cannot accept Bob's invite.
+    let err = carol
+        .call::<_, AuthOrg>("orgs.acceptInvite", &json!({ "token": invite.token }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Forbidden);
+
+    // Bob accepts the invite: joins as member and it becomes his active org.
+    let joined: AuthOrg = bob
+        .call("orgs.acceptInvite", &json!({ "token": invite.token }))
+        .await
+        .unwrap();
+    assert_eq!(joined.id, acme.id);
+    assert_eq!(joined.role, OrgRole::Member);
+
+    // Token is single-use.
+    let err = bob
+        .call::<_, AuthOrg>("orgs.acceptInvite", &json!({ "token": invite.token }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+
+    // Re-inviting an existing member -> CONFLICT.
+    let err = alice
+        .call::<_, OrgInvite>("orgs.invite", &json!({ "email": "bob@example.com" }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict);
+
+    // Expired invite -> NOT_FOUND.
+    let expired: OrgInvite = alice
+        .call("orgs.invite", &json!({ "email": "carol@example.com" }))
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE northstack_org_invites
+         SET expires_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-1 seconds')",
+    )
+    .execute(&*db)
+    .await
+    .unwrap();
+    let err = carol
+        .call::<_, AuthOrg>("orgs.acceptInvite", &json!({ "token": expired.token }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+
+    // Member cannot call Admin-only procedures.
+    let err = bob
+        .call::<_, AuthOrg>("app.adminOnly", &())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Forbidden);
+
+    // Last owner cannot demote or remove themselves.
+    let err = alice
+        .call::<_, ()>(
+            "orgs.updateRole",
+            &json!({ "userId": alice_s.user.id, "role": "admin" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::BadRequest);
+    let err = alice
+        .call::<_, ()>("orgs.removeMember", &json!({ "userId": alice_s.user.id }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::BadRequest);
+
+    // Owner promotes Bob to admin: Bob immediately passes adminOnly on the next request.
+    let (): () = alice
+        .call(
+            "orgs.updateRole",
+            &json!({ "userId": bob_s.user.id, "role": "admin" }),
+        )
+        .await
+        .unwrap();
+    let as_admin: AuthOrg = bob.call("app.adminOnly", &()).await.unwrap();
+    assert_eq!(as_admin.role, OrgRole::Admin);
+
+    // Admin cannot demote or remove an owner, or promote to owner.
+    let err = bob
+        .call::<_, ()>(
+            "orgs.updateRole",
+            &json!({ "userId": alice_s.user.id, "role": "member" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Forbidden);
+    let err = bob
+        .call::<_, ()>(
+            "orgs.updateRole",
+            &json!({ "userId": bob_s.user.id, "role": "owner" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Forbidden);
+
+    let members: Vec<OrgMember> = alice.call("orgs.members", &()).await.unwrap();
+    assert_eq!(members.len(), 2);
+
+    // Removing Bob revokes his active org immediately on his next request.
+    let (): () = alice
+        .call("orgs.removeMember", &json!({ "userId": bob_s.user.id }))
+        .await
+        .unwrap();
+    let err = bob
+        .call::<_, AuthOrg>("app.activeOrg", &())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Forbidden);
+    let bob_me: Option<AuthSession> = bob.call("auth.me", &()).await.unwrap();
+    assert_eq!(bob_me.unwrap().org, None);
+}
+
+#[tokio::test]
+async fn orgs_codegen_and_schema_skip() {
+    let db = db(&NONE).await;
+    let schema = northstack::schema::Schema::load(&db)
+        .await
+        .unwrap()
+        .render()
+        .unwrap();
+    assert!(!schema.contains("NorthstackOrg"), "{schema}");
+
+    let dir = std::env::temp_dir().join(format!(
+        "northstack-orgs-ts-{}",
+        northstack::uuid::Uuid::new_v4()
+    ));
+    App::<()>::new()
+        .auth(Auth::new().organizations())
+        .rpc_ref()
+        .generate_ts(&dir)
+        .unwrap();
+    let api = std::fs::read_to_string(dir.join("api.ts")).unwrap();
+    for proc_ in [
+        "orgs.list",
+        "orgs.create",
+        "orgs.setActive",
+        "orgs.members",
+        "orgs.updateRole",
+        "orgs.removeMember",
+        "orgs.invite",
+        "orgs.acceptInvite",
+    ] {
+        assert!(api.contains(proc_), "missing {proc_} in:\n{api}");
+    }
+    assert!(dir.join("types/AuthOrg.ts").is_file());
+    assert!(dir.join("types/OrgRole.ts").is_file());
+    assert!(dir.join("types/OrgMember.ts").is_file());
+    assert!(dir.join("types/OrgInvite.ts").is_file());
     std::fs::remove_dir_all(dir).unwrap();
 }

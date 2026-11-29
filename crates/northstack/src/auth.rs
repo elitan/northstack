@@ -30,6 +30,7 @@ use ts_rs::TS;
 use uuid::Uuid;
 
 use crate::error::RpcError;
+use crate::orgs::{AuthOrg, OrgRole};
 use crate::rpc::{Ctx, Rpc};
 use crate::{RpcResult, ensure};
 
@@ -42,7 +43,9 @@ const MAX_NAME_LEN: usize = 100;
 #[derive(Debug, Clone)]
 pub struct Auth {
     session_ttl: Duration,
+    invite_ttl: Duration,
     allow_signup: bool,
+    organizations: bool,
     cookie_name: &'static str,
     trusted_origins: Vec<String>,
 }
@@ -51,7 +54,9 @@ impl Default for Auth {
     fn default() -> Self {
         Self {
             session_ttl: Duration::from_secs(30 * 24 * 3600),
+            invite_ttl: Duration::from_secs(7 * 24 * 3600),
             allow_signup: true,
+            organizations: false,
             cookie_name: "ns_session",
             trusted_origins: Vec::new(),
         }
@@ -63,9 +68,22 @@ impl Auth {
         Self::default()
     }
 
+    /// Enable built-in organizations/workspaces (`orgs.*` procedures, roles,
+    /// invites, and `ctx.org()` / `ctx.require_org()`).
+    pub fn organizations(mut self) -> Self {
+        self.organizations = true;
+        self
+    }
+
     /// How long a session cookie stays valid. Defaults to 30 days.
     pub fn session_ttl(mut self, ttl: Duration) -> Self {
         self.session_ttl = ttl;
+        self
+    }
+
+    /// How long an organization invite token stays valid. Defaults to 7 days.
+    pub fn invite_ttl(mut self, ttl: Duration) -> Self {
+        self.invite_ttl = ttl;
         self
     }
 
@@ -80,6 +98,14 @@ impl Auth {
     pub fn trusted_origin(mut self, origin: impl Into<String>) -> Self {
         self.trusted_origins.push(origin.into());
         self
+    }
+
+    pub(crate) fn organizations_enabled(&self) -> bool {
+        self.organizations
+    }
+
+    pub(crate) fn invite_ttl_duration(&self) -> Duration {
+        self.invite_ttl
     }
 }
 
@@ -98,6 +124,8 @@ pub struct AuthUser {
 #[serde(rename_all = "camelCase")]
 pub struct AuthSession {
     pub user: AuthUser,
+    /// Active organization for this session when [`Auth::organizations`] is enabled.
+    pub org: Option<AuthOrg>,
 }
 
 /// Input to `auth.signup`.
@@ -125,6 +153,7 @@ pub(crate) struct AuthContext {
     pub(crate) config: Auth,
     pub(crate) session_token_hash: Option<Vec<u8>>,
     pub(crate) user: Option<AuthUser>,
+    pub(crate) org: Option<AuthOrg>,
     pub(crate) secure_cookie: bool,
 }
 
@@ -154,15 +183,17 @@ pub(crate) async fn middleware(
     let secure_cookie = should_set_secure(req.headers(), req.uri().scheme_str());
     let mut session_token_hash = None;
     let mut user = None;
+    let mut org = None;
 
     if let Some(token) = extract_cookie(req.headers(), config.cookie_name)
         && !token.is_empty()
     {
         let hash = sha256(token.as_bytes());
-        match lookup_session(&pool, &hash).await {
-            Ok(Some(found)) => {
+        match lookup_session(&pool, &hash, config.organizations).await {
+            Ok(Some((found_user, found_org))) => {
                 session_token_hash = Some(hash);
-                user = Some(found);
+                user = Some(found_user);
+                org = found_org;
             }
             Ok(None) => {}
             Err(e) => {
@@ -175,17 +206,21 @@ pub(crate) async fn middleware(
     if let Some(ref u) = user {
         req.extensions_mut().insert(u.clone());
     }
+    if let Some(ref o) = org {
+        req.extensions_mut().insert(o.clone());
+    }
     req.extensions_mut().insert(AuthContext {
         pool,
         config,
         session_token_hash,
         user,
+        org,
         secure_cookie,
     });
     next.run(req).await
 }
 
-fn auth_ctx<S>(ctx: &Ctx<S>) -> RpcResult<AuthContext> {
+pub(crate) fn auth_ctx<S>(ctx: &Ctx<S>) -> RpcResult<AuthContext> {
     ctx.ext::<AuthContext>()
         .ok_or_else(|| RpcError::internal("auth middleware not installed"))
 }
@@ -219,9 +254,9 @@ async fn signup<S>(ctx: Ctx<S>, input: SignupInput) -> RpcResult<AuthSession> {
         _ => RpcError::from(e),
     })?;
 
-    let token = create_session(&ac.pool, user.id, ac.config.session_ttl).await?;
+    let token = create_session(&ac.pool, user.id, None, ac.config.session_ttl).await?;
     set_session_cookie(&ctx, &ac, &token);
-    Ok(AuthSession { user })
+    Ok(AuthSession { user, org: None })
 }
 
 async fn login<S>(ctx: Ctx<S>, input: LoginInput) -> RpcResult<AuthSession> {
@@ -264,9 +299,20 @@ async fn login<S>(ctx: Ctx<S>, input: LoginInput) -> RpcResult<AuthSession> {
     if let Some(old_hash) = &ac.session_token_hash {
         let _ = delete_session(&ac.pool, old_hash).await;
     }
-    let token = create_session(&ac.pool, user.id, ac.config.session_ttl).await?;
+    let org = if ac.config.organizations {
+        crate::orgs::first_org_for_user(&ac.pool, user.id).await?
+    } else {
+        None
+    };
+    let token = create_session(
+        &ac.pool,
+        user.id,
+        org.as_ref().map(|o| o.id),
+        ac.config.session_ttl,
+    )
+    .await?;
     set_session_cookie(&ctx, &ac, &token);
-    Ok(AuthSession { user })
+    Ok(AuthSession { user, org })
 }
 
 async fn logout<S>(ctx: Ctx<S>, _input: ()) -> RpcResult<()> {
@@ -280,7 +326,7 @@ async fn logout<S>(ctx: Ctx<S>, _input: ()) -> RpcResult<()> {
 
 async fn me<S>(ctx: Ctx<S>, _input: ()) -> RpcResult<Option<AuthSession>> {
     let ac = auth_ctx(&ctx)?;
-    Ok(ac.user.map(|user| AuthSession { user }))
+    Ok(ac.user.map(|user| AuthSession { user, org: ac.org }))
 }
 
 // --- database helpers --------------------------------------------------------
@@ -306,30 +352,88 @@ impl sqlx::FromRow<'_, sqlx::sqlite::SqliteRow> for AuthUser {
     }
 }
 
-async fn lookup_session(pool: &SqlitePool, token_hash: &[u8]) -> sqlx::Result<Option<AuthUser>> {
-    sqlx::query_as(
-        "SELECT u.id, u.email, u.name, u.created_at
+#[derive(sqlx::FromRow)]
+struct SessionRow {
+    id: Uuid,
+    email: String,
+    name: String,
+    created_at: DateTime<Utc>,
+    org_id: Option<Uuid>,
+    org_name: Option<String>,
+    org_slug: Option<String>,
+    org_role: Option<OrgRole>,
+}
+
+async fn lookup_session(
+    pool: &SqlitePool,
+    token_hash: &[u8],
+    include_org: bool,
+) -> sqlx::Result<Option<(AuthUser, Option<AuthOrg>)>> {
+    if !include_org {
+        let user: Option<AuthUser> = sqlx::query_as(
+            "SELECT u.id, u.email, u.name, u.created_at
+             FROM northstack_sessions s
+             JOIN northstack_users u ON u.id = s.user_id
+             WHERE s.token_hash = $1
+               AND s.expires_at > strftime('%Y-%m-%dT%H:%M:%f+00:00')",
+        )
+        .bind(token_hash)
+        .fetch_optional(pool)
+        .await?;
+        return Ok(user.map(|u| (u, None)));
+    }
+    let row: Option<SessionRow> = sqlx::query_as(
+        "SELECT u.id, u.email, u.name, u.created_at,
+                o.id AS org_id, o.name AS org_name, o.slug AS org_slug, m.role AS org_role
          FROM northstack_sessions s
          JOIN northstack_users u ON u.id = s.user_id
+         LEFT JOIN northstack_org_members m
+           ON m.org_id = s.active_org_id AND m.user_id = s.user_id
+         LEFT JOIN northstack_orgs o
+           ON o.id = m.org_id
          WHERE s.token_hash = $1
            AND s.expires_at > strftime('%Y-%m-%dT%H:%M:%f+00:00')",
     )
     .bind(token_hash)
     .fetch_optional(pool)
-    .await
+    .await?;
+    Ok(row.map(|r| {
+        let user = AuthUser {
+            id: r.id,
+            email: r.email,
+            name: r.name,
+            created_at: r.created_at,
+        };
+        let org = match (r.org_id, r.org_name, r.org_slug, r.org_role) {
+            (Some(id), Some(name), Some(slug), Some(role)) => Some(AuthOrg {
+                id,
+                name,
+                slug,
+                role,
+            }),
+            _ => None,
+        };
+        (user, org)
+    }))
 }
 
-async fn create_session(pool: &SqlitePool, user_id: Uuid, ttl: Duration) -> sqlx::Result<String> {
+async fn create_session(
+    pool: &SqlitePool,
+    user_id: Uuid,
+    active_org_id: Option<Uuid>,
+    ttl: Duration,
+) -> sqlx::Result<String> {
     let token = random_token();
     let hash = sha256(token.as_bytes());
     let expires_at =
         Utc::now() + chrono::Duration::from_std(ttl).unwrap_or_else(|_| chrono::Duration::days(30));
     sqlx::query(
-        "INSERT INTO northstack_sessions (token_hash, user_id, expires_at)
-         VALUES ($1, $2, $3)",
+        "INSERT INTO northstack_sessions (token_hash, user_id, active_org_id, expires_at)
+         VALUES ($1, $2, $3, $4)",
     )
     .bind(&hash)
     .bind(user_id)
+    .bind(active_org_id)
     .bind(expires_at)
     .execute(pool)
     .await?;
@@ -344,15 +448,24 @@ async fn delete_session(pool: &SqlitePool, token_hash: &[u8]) -> sqlx::Result<()
     Ok(())
 }
 
-/// Delete expired sessions. Called periodically by the worker cleanup loop.
+/// Delete expired sessions and organization invites. Called periodically by the
+/// worker cleanup loop.
 pub(crate) async fn cleanup_expired(pool: &SqlitePool) -> sqlx::Result<u64> {
-    let res = sqlx::query(
+    let sessions = sqlx::query(
         "DELETE FROM northstack_sessions
          WHERE expires_at <= strftime('%Y-%m-%dT%H:%M:%f+00:00')",
     )
     .execute(pool)
-    .await?;
-    Ok(res.rows_affected())
+    .await?
+    .rows_affected();
+    let invites = sqlx::query(
+        "DELETE FROM northstack_org_invites
+         WHERE expires_at <= strftime('%Y-%m-%dT%H:%M:%f+00:00')",
+    )
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(sessions + invites)
 }
 
 // --- password & token crypto -------------------------------------------------

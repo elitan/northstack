@@ -80,6 +80,8 @@ changes something apps get without touching the changelog.
 ```
 crates/northstack/
   src/app.rs              App builder, CLI modes, HTTP router, config from env
+  src/auth.rs             Built-in auth: users, Argon2id passwords, sessions, CSRF
+  src/orgs.rs             Built-in organizations/workspaces: roles, active org, invites
   src/rpc.rs              Rpc registry: .query()/.mutation(), Ctx, POST /rpc/{name}
   src/error.rs            RpcError, ErrorCode, ensure! macro
   src/db.rs               SQLite settings, db::begin (write transactions), db::NOW
@@ -118,7 +120,8 @@ created and never update, so keep them thin: put logic in the CLI instead.
 `crates/northstack/src` is small and fully tested (`crates/northstack/tests`,
 plus unit tests in `cli.rs`). Change it when a pattern repeats across features,
 keep its public API small, and add a test for every behavior change. Apps
-should only need what `lib.rs` exports: `App`, `Rpc`, `Ctx`, `RpcResult`,
+should only need what `lib.rs` exports: `App`, `Auth`, `AuthUser`, `AuthSession`,
+`AuthOrg`, `OrgRole`, `OrgMember`, `OrgInvite`, `Rpc`, `Ctx`, `RpcResult`,
 `RpcError`, `ErrorCode`, `ensure!`, `Job`, `Jobs`, `enqueue`, `enqueue_with`,
 `EnqueueOptions`, `Cron`, `db`, `cpu`, `testing`, and the re-exported crates
 (`sqlx`, `axum`, `serde`, `chrono`, `uuid`, `ts_rs`, `tokio`, `tracing`).

@@ -152,9 +152,13 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
     }
     /// Enable built-in authentication (`auth.signup`, `auth.login`,
     /// `auth.logout`, `auth.me`, session cookies, and CSRF origin checks).
+    /// Pass `Auth::new().organizations()` to also enable workspaces (`orgs.*`).
     pub fn auth(mut self, auth: Auth) -> Self {
         assert!(self.auth.is_none(), "App::auth configured twice");
         self.rpc = self.rpc.merge(crate::auth::rpc());
+        if auth.organizations_enabled() {
+            self.rpc = self.rpc.merge(crate::orgs::rpc());
+        }
         self.auth = Some(auth);
         self
     }
