@@ -247,24 +247,30 @@ sqlx_cache() {
 
   # `cargo sqlx prepare` touches server/build.rs and server/src/lib.rs to force
   # proc-macro re-expansion, overwriting server's fingerprints and libserver.rmeta
-  # with newer timestamps than `app`, clippy, and test binaries we just built.
+  # with newer timestamps than `app`, clippy, and test binaries we just built
+  # (and on Cargo 1.94+ replacing target/debug/build/server/<hash>/out/*.rlib).
   # Snapshot server's debug metadata/fingerprints first and restore afterward so
   # the next compile/lint/test stays fresh (and cached CI builds stay warm).
   local snap_dir=""
   local dbg_dir="$target_dir/debug"
-  if [[ $server_only == 1 && -d "$dbg_dir/.fingerprint" ]]; then
+  if [[ $server_only == 1 && ( -d "$dbg_dir/.fingerprint" || -d "$dbg_dir/build/server" ) ]]; then
     snap_dir="$(mktemp -d)"
-    mkdir -p "$snap_dir/.fingerprint" "$snap_dir/build" "$snap_dir/deps"
-    local fp hash dep
-    for fp in "$dbg_dir/.fingerprint"/server-*; do
-      [[ -e "$fp" ]] || continue
-      cp -a "$fp" "$snap_dir/.fingerprint/"
-      hash="${fp##*-}"
-      [[ -e "$dbg_dir/build/server-$hash" ]] && cp -a "$dbg_dir/build/server-$hash" "$snap_dir/build/"
-      for dep in "$dbg_dir/deps/libserver-$hash.rmeta" "$dbg_dir/deps/server-$hash.d"; do
-        [[ -e "$dep" ]] && cp -a "$dep" "$snap_dir/deps/"
+    if [[ -d "$dbg_dir/build/server" ]]; then
+      cp -a "$dbg_dir/build/server" "$snap_dir/build_server"
+    fi
+    if [[ -d "$dbg_dir/.fingerprint" ]]; then
+      mkdir -p "$snap_dir/.fingerprint" "$snap_dir/build" "$snap_dir/deps"
+      local fp hash dep
+      for fp in "$dbg_dir/.fingerprint"/server-*; do
+        [[ -e "$fp" ]] || continue
+        cp -a "$fp" "$snap_dir/.fingerprint/"
+        hash="${fp##*-}"
+        [[ -e "$dbg_dir/build/server-$hash" ]] && cp -a "$dbg_dir/build/server-$hash" "$snap_dir/build/"
+        for dep in "$dbg_dir/deps/libserver-$hash.rmeta" "$dbg_dir/deps/server-$hash.d"; do
+          [[ -e "$dep" ]] && cp -a "$dep" "$snap_dir/deps/"
+        done
       done
-    done
+    fi
   fi
 
   local rc=0
@@ -283,23 +289,29 @@ sqlx_cache() {
   fi
 
   if [[ -n "$snap_dir" ]]; then
-    local p base
-    for p in "$snap_dir/.fingerprint"/*; do
-      [[ -e "$p" ]] || continue
-      base="$(basename "$p")"
-      rm -rf "$dbg_dir/.fingerprint/$base"
-      cp -a "$p" "$dbg_dir/.fingerprint/$base"
-    done
-    for p in "$snap_dir/build"/*; do
-      [[ -e "$p" ]] || continue
-      base="$(basename "$p")"
-      rm -rf "$dbg_dir/build/$base"
-      cp -a "$p" "$dbg_dir/build/$base"
-    done
-    for p in "$snap_dir/deps"/*; do
-      [[ -e "$p" ]] || continue
-      cp -a "$p" "$dbg_dir/deps/"
-    done
+    if [[ -d "$snap_dir/build_server" ]]; then
+      rm -rf "$dbg_dir/build/server"
+      mv "$snap_dir/build_server" "$dbg_dir/build/server"
+    fi
+    if [[ -d "$snap_dir/.fingerprint" ]]; then
+      local p base
+      for p in "$snap_dir/.fingerprint"/*; do
+        [[ -e "$p" ]] || continue
+        base="$(basename "$p")"
+        rm -rf "$dbg_dir/.fingerprint/$base"
+        cp -a "$p" "$dbg_dir/.fingerprint/$base"
+      done
+      for p in "$snap_dir/build"/*; do
+        [[ -e "$p" ]] || continue
+        base="$(basename "$p")"
+        rm -rf "$dbg_dir/build/$base"
+        cp -a "$p" "$dbg_dir/build/$base"
+      done
+      for p in "$snap_dir/deps"/*; do
+        [[ -e "$p" ]] || continue
+        cp -a "$p" "$dbg_dir/deps/"
+      done
+    fi
     rm -rf "$snap_dir"
   fi
 

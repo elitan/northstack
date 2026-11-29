@@ -16,7 +16,8 @@ version's section (`python3 scripts/release.py`).
   rebuilds), enable `sqlx/sqlx-toml` on `northstack` so `cli` and `server`
   share one compiled dependency graph, scope `cargo sqlx prepare` to `server/`
   when no other workspace crate uses SQLx query macros and preserve source
-  mtimes and `server` build fingerprints across it, run `gen-ts` directly
+  mtimes and `server` build fingerprints (across both classic and Cargo 1.94+
+  `target/debug/build/<pkg>` layouts) across it, run `gen-ts` directly
   against the compiled binary, only trigger `server/build.rs` on `web/dist`
   changes in release builds, eagerly load layout modules and wrap same-route
   search/filter updates in React `startTransition` in the router (removing

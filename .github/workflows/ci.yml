@@ -31,9 +31,9 @@ jobs:
           fi
           id=$({ rustc -Vv; printf '%s\n' "$RUSTFLAGS" "$CARGO_PROFILE_DEV_DEBUG"; } | sha256sum | cut -c1-16)
           echo "id=$id" >> "$GITHUB_OUTPUT"
-      - name: Cache Rust build
+      - name: Restore Rust cache
         id: rust-cache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/bin
@@ -93,14 +93,20 @@ jobs:
       - name: Playwright version
         id: pw-ver
         run: echo "version=$(bun -e 'console.log(require("./web/node_modules/@playwright/test/package.json").version)')" >> "$GITHUB_OUTPUT"
-      - name: Cache Playwright browser
+      - name: Restore Playwright browser cache
         id: pw-cache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.pw-ver.outputs.version }}-shell
       - if: steps.pw-cache.outputs.cache-hit != 'true'
         run: cd web && bunx playwright install chromium --only-shell
+      - name: Save Playwright browser cache
+        if: steps.pw-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.pw-cache.outputs.cache-primary-key }}
       # Migrates a fresh database, verifies generated files, builds the binary
       # and frontend, then runs format, lint, Rust tests, sqlx-cache and
       # headless Chromium E2E tests in parallel.
@@ -125,6 +131,17 @@ jobs:
           pathlib.Path("target").mkdir(exist_ok=True)
           pathlib.Path("target/.src-mtimes.json").write_text(json.dumps({"files": files, "dirs": dirs}))
           PY
+      - name: Save Rust cache
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/bin
+            ~/.cargo/registry/index
+            ~/.cargo/registry/src
+            ~/.cargo/git
+            target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

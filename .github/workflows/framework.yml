@@ -42,9 +42,9 @@ jobs:
           fi
           id=$({ rustc -Vv; printf '%s\n' "$RUSTFLAGS" "$CARGO_PROFILE_DEV_DEBUG" "$CARGO_PROFILE_DEV_PACKAGE_NORTHSTACK_OPT_LEVEL"; } | sha256sum | cut -c1-16)
           echo "id=$id" >> "$GITHUB_OUTPUT"
-      - name: Cache Rust build
+      - name: Restore Rust cache
         id: rust-cache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/bin
@@ -124,6 +124,17 @@ jobs:
           pathlib.Path("target").mkdir(exist_ok=True)
           pathlib.Path("target/.src-mtimes.json").write_text(json.dumps({"files": files, "dirs": dirs}))
           PY
+      - name: Save Rust cache
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/bin
+            ~/.cargo/registry/index
+            ~/.cargo/registry/src
+            ~/.cargo/git
+            target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
 
   # The crate packages and builds on its own, as crates.io will see it.
   # Runs in parallel with `guide` so it adds zero wall-clock time.
@@ -143,9 +154,9 @@ jobs:
           fi
           id=$({ rustc -Vv; printf '%s\n' "$RUSTFLAGS" "$CARGO_PROFILE_DEV_DEBUG"; } | sha256sum | cut -c1-16)
           echo "id=$id" >> "$GITHUB_OUTPUT"
-      - name: Cache Rust deps
+      - name: Restore Rust deps cache
         id: rust-cache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/bin
@@ -173,3 +184,14 @@ jobs:
       - name: Clean cache staging
         if: steps.rust-cache.outputs.cache-hit != 'true'
         run: rm -rf target/package target/debug/incremental
+      - name: Save Rust deps cache
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/bin
+            ~/.cargo/registry/index
+            ~/.cargo/registry/src
+            ~/.cargo/git
+            target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}

@@ -142,6 +142,11 @@ def main() -> None:
         if src.is_file() and src.read_bytes() == dst.read_bytes():
             st = src.stat()
             os.utime(dst, ns=(st.st_atime_ns, st.st_mtime_ns))
+    for rel in ("server/migrations",):
+        src, dst = ROOT / rel, app / rel
+        if src.is_dir() and dst.is_dir():
+            st = src.stat()
+            os.utime(dst, ns=(st.st_atime_ns, st.st_mtime_ns))
     ok("northstack new", t0)
     if (ROOT / "web/node_modules").is_dir():
         (app / "web/node_modules").symlink_to(ROOT / "web/node_modules")
