@@ -18,27 +18,26 @@ fi
 die() { echo "error: $*" >&2; exit 1; }
 : "${DATABASE_URL:?DATABASE_URL is not set (run 'just dev' once, or set it)}"
 E2E_DB="sqlite:target/e2e/app.db"
-PORT="${E2E_PORT:-3100}"
-export E2E_URL="http://localhost:$PORT"
+E2E_PORT_NUM="${E2E_PORT:-3100}"
+export E2E_URL="http://localhost:$E2E_PORT_NUM"
 LOG=target/e2e/app.log
 mkdir -p target/e2e
 
-(exec 3<>"/dev/tcp/localhost/$PORT") 2>/dev/null && die "port $PORT is in use (set E2E_PORT)"
+(exec 3<>"/dev/tcp/localhost/$E2E_PORT_NUM") 2>/dev/null && die "port $E2E_PORT_NUM is in use (set E2E_PORT)"
 
 echo "build    frontend + binary"
 (cd web && bun run --silent build >/dev/null) || die "frontend build failed (run 'just check')"
 cargo build -q -p server
 # Compile against the dev database (sqlx checks queries); run against the e2e one.
-export DATABASE_URL="$E2E_DB"
-"$NORTHSTACK" db-reset >/dev/null
+DATABASE_URL="$E2E_DB" "$NORTHSTACK" db-reset --no-reload >/dev/null
 
 # Downloads Chromium on the first run; a no-op after that.
 (cd web && bunx playwright install chromium >/dev/null)
 
 echo "start    $E2E_URL (log: $LOG)"
-PORT=$PORT RUST_LOG=warn "${CARGO_TARGET_DIR:-target}/debug/app" >"$LOG" 2>&1 &
+DATABASE_URL="$E2E_DB" PORT="$E2E_PORT_NUM" RUST_LOG=warn "${CARGO_TARGET_DIR:-target}/debug/app" >"$LOG" 2>&1 &
 APP=$!
-trap 'kill $APP 2>/dev/null || true' EXIT
+trap 'kill $APP 2>/dev/null || true; wait $APP 2>/dev/null || true' EXIT
 for _ in $(seq 1 60); do
   curl -fs "$E2E_URL/readyz" >/dev/null && break
   kill -0 $APP 2>/dev/null || { cat "$LOG" >&2; die "the app exited on start"; }

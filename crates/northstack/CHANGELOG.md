@@ -10,6 +10,11 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- `just e2e` no longer reloads a running `just dev` API onto the e2e database
+  or clobbers `PORT` (`db-reset` now accepts `--no-reload`).
+
+  **Upgrade:** nothing to do.
+
 ## 0.2.1
 
 - `northstack new` resolves the app's `Cargo.lock` before the first commit, so

@@ -126,7 +126,11 @@ enum Cmd {
     /// Create the database file if it doesn't exist.
     DbCreate,
     /// Delete, recreate and migrate the database. Destroys all data.
-    DbReset,
+    DbReset {
+        /// Don't restart the running dev api.
+        #[arg(long)]
+        no_reload: bool,
+    },
     /// Apply framework and app migrations.
     Migrate,
     /// Create a new, empty app migration.
@@ -233,11 +237,11 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
             connect(&url()?).await?.close().await;
             Ok(0)
         }),
-        Cmd::DbReset => {
+        Cmd::DbReset { no_reload } => {
             let url = url()?;
             block_on(db_reset(&url, &cli.migrations))?;
             // The running dev api would keep using the deleted file.
-            if Path::new(".dev/active").exists() {
+            if !*no_reload && Path::new(".dev/active").exists() {
                 return script("dev", DEV_SH, &["reload"]);
             }
             Ok(0)
