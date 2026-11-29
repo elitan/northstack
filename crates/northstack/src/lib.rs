@@ -26,6 +26,7 @@ pub mod oauth;
 pub mod orgs;
 pub mod rpc;
 pub mod schema;
+pub mod storage;
 pub mod telemetry;
 pub mod testing;
 mod web;
@@ -39,6 +40,7 @@ pub use mail::{Email, Mailer, SentEmail};
 pub use oauth::OAuthProvider;
 pub use orgs::{AuthOrg, OrgInvite, OrgMember, OrgRole};
 pub use rpc::{Ctx, Kind, Rpc};
+pub use storage::{ObjectMeta, S3Config, Storage, StoredObject};
 
 /// Result type for procedures.
 pub type RpcResult<T> = Result<T, RpcError>;

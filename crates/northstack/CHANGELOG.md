@@ -10,6 +10,13 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Built-in file storage (`northstack::Storage`): local disk in development
+  (`data/storage` / `STORAGE_DIR`) and pure-Rust AWS SigV4 S3-compatible object
+  storage (`S3_BUCKET`, `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`,
+  `S3_REGION`) with `put`, `get`, `delete`, `exists`, `list`, and `presign_get`.
+
+  **Upgrade:** nothing to do.
+
 - Password reset, password change, invite emails, and OAuth 2.0 login (Google /
   GitHub / custom providers): adds `northstack_accounts` and
   `northstack_verifications` migrations, `auth.requestPasswordReset`,
