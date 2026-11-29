@@ -117,7 +117,8 @@ fn wake_workers() {
 }
 
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
-type Handler<S> = Arc<dyn Fn(S, serde_json::Value) -> BoxFuture<anyhow::Result<()>> + Send + Sync>;
+type Handler<S> =
+    Arc<dyn Fn(SqlitePool, S, serde_json::Value) -> BoxFuture<anyhow::Result<()>> + Send + Sync>;
 
 /// Registry of job handlers. Build one per feature and [`Jobs::merge`] them.
 #[derive(Clone)]
@@ -146,7 +147,7 @@ impl<S: Clone + Send + Sync + 'static> Jobs<S> {
         F: Fn(S, J) -> Fut + Clone + Send + Sync + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
-        let h: Handler<S> = Arc::new(move |state, payload| {
+        let h: Handler<S> = Arc::new(move |_pool, state, payload| {
             let handler = handler.clone();
             Box::pin(async move {
                 let job: J = serde_json::from_value(payload)
@@ -160,6 +161,24 @@ impl<S: Clone + Send + Sync + 'static> Jobs<S> {
             "job kind {:?} registered twice",
             J::KIND
         );
+        self
+    }
+
+    pub(crate) fn register_with_pool<J, F, Fut>(mut self, handler: F) -> Self
+    where
+        J: Job,
+        F: Fn(SqlitePool, S, J) -> Fut + Clone + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        let h: Handler<S> = Arc::new(move |pool, state, payload| {
+            let handler = handler.clone();
+            Box::pin(async move {
+                let job: J = serde_json::from_value(payload)
+                    .map_err(|e| anyhow::anyhow!("invalid payload for {}: {e}", J::KIND))?;
+                handler(pool, state, job).await
+            })
+        });
+        self.handlers.insert(J::KIND, h);
         self
     }
 
@@ -213,7 +232,7 @@ impl<S: Clone + Send + Sync + 'static> Jobs<S> {
                 }
             };
             let mut task = tokio::spawn(tracing::Instrument::instrument(
-                handler(state, payload),
+                handler(pool.clone(), state, payload),
                 span,
             ));
             match tokio::time::timeout(timeout, &mut task).await {
@@ -491,6 +510,11 @@ async fn cleanup_loop(pool: SqlitePool, retention: Duration, shutdown: Cancellat
             Ok(n) if n > 0 => tracing::info!(deleted = n, "cleaned up expired sessions"),
             Ok(_) => {}
             Err(e) => tracing::warn!(error = %e, "session cleanup failed"),
+        }
+        match crate::mail::cleanup_old(&pool, retention).await {
+            Ok(n) if n > 0 => tracing::info!(deleted = n, "cleaned up old captured emails"),
+            Ok(_) => {}
+            Err(e) => tracing::warn!(error = %e, "email cleanup failed"),
         }
     }
 }

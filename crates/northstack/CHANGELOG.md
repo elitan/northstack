@@ -10,6 +10,14 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Built-in transactional email (`northstack::mail`): adds `northstack_emails`
+  migration, `mail::enqueue` (delivered by the built-in `northstack.send_email`
+  job), `Mailer` with local DB capture (dev/tests) plus Resend (`RESEND_API_KEY`)
+  and HTTP webhook (`MAIL_WEBHOOK_URL`) transports, and `mail::sent(&pool)` for
+  tests and the dev mailbox.
+
+  **Upgrade:** nothing to do.
+
 - Built-in organizations/workspaces (`Auth::new().organizations()`): adds
   `northstack_orgs`, `northstack_org_members`, and `northstack_org_invites`
   migrations, `active_org_id` on sessions, `ctx.org()`/`ctx.require_org()` and

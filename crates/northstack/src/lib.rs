@@ -21,6 +21,7 @@ pub mod cron;
 pub mod db;
 pub mod error;
 pub mod jobs;
+pub mod mail;
 pub mod orgs;
 pub mod rpc;
 pub mod schema;
@@ -33,6 +34,7 @@ pub use auth::{Auth, AuthSession, AuthUser};
 pub use cron::Cron;
 pub use error::{ErrorCode, RpcError};
 pub use jobs::{EnqueueOptions, Job, Jobs, WorkerConfig, enqueue, enqueue_with};
+pub use mail::{Email, Mailer, SentEmail};
 pub use orgs::{AuthOrg, OrgInvite, OrgMember, OrgRole};
 pub use rpc::{Ctx, Kind, Rpc};
 

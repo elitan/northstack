@@ -30,6 +30,7 @@ use tower_http::trace::TraceLayer;
 use crate::auth::Auth;
 use crate::cron::Cron;
 use crate::jobs::{Jobs, WorkerConfig, run_workers};
+use crate::mail::Mailer;
 use crate::rpc::Rpc;
 
 static NORTHSTACK_MIGRATOR: Migrator = sqlx::migrate!("./migrations");
@@ -123,7 +124,7 @@ impl<S: Clone + Send + Sync + 'static> Default for App<S> {
     fn default() -> Self {
         Self {
             rpc: Rpc::new(),
-            jobs: Jobs::new(),
+            jobs: crate::mail::register_job(Jobs::new(), None),
             cron: Cron::new(),
             auth: None,
             migrator: None,
@@ -160,6 +161,12 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
             self.rpc = self.rpc.merge(crate::orgs::rpc());
         }
         self.auth = Some(auth);
+        self
+    }
+    /// Configure the mailer used by `northstack::mail::enqueue` jobs.
+    /// Defaults to [`Mailer::from_env`].
+    pub fn mailer(mut self, mailer: Mailer) -> Self {
+        self.jobs = crate::mail::register_job(self.jobs, Some(mailer));
         self
     }
     /// App migrations, usually `&MIGRATOR` where
