@@ -10,6 +10,14 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Built-in SQLite backups (`App::backups(BackupConfig::from_env())`): live
+  `VACUUM INTO` snapshots uploaded to S3/local [`Storage`], retention pruning
+  (`BACKUP_KEEP`), daily cron schedule (`BACKUP_SCHEDULE`), history in
+  `northstack_backups`, and `app backup` / `app restore [--latest | <key>]`
+  binary subcommands.
+
+  **Upgrade:** nothing to do.
+
 - Built-in file storage (`northstack::Storage`): local disk in development
   (`data/storage` / `STORAGE_DIR`) and pure-Rust AWS SigV4 S3-compatible object
   storage (`S3_BUCKET`, `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`,

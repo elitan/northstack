@@ -14,6 +14,7 @@
 
 pub mod app;
 pub mod auth;
+pub mod backup;
 pub mod cli;
 pub mod codegen;
 pub mod cpu;
@@ -33,6 +34,7 @@ mod web;
 
 pub use app::{App, Config, migrate};
 pub use auth::{Auth, AuthSession, AuthUser};
+pub use backup::{BackupConfig, BackupRecord};
 pub use cron::Cron;
 pub use error::{ErrorCode, RpcError};
 pub use jobs::{EnqueueOptions, Job, Jobs, WorkerConfig, enqueue, enqueue_with};

@@ -28,6 +28,7 @@ use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetReques
 use tower_http::trace::TraceLayer;
 
 use crate::auth::Auth;
+use crate::backup::BackupConfig;
 use crate::cron::Cron;
 use crate::jobs::{Jobs, WorkerConfig, run_workers};
 use crate::mail::Mailer;
@@ -77,6 +78,16 @@ enum Mode {
         #[arg(long)]
         check: bool,
     },
+    /// Take a live SQLite backup (`VACUUM INTO`) and upload it to configured storage.
+    Backup,
+    /// Download a backup snapshot from storage and replace the database file.
+    Restore {
+        /// Backup key in storage (e.g. `backups/20261129T030000_000Z.db`).
+        key: Option<String>,
+        /// Restore the most recent backup in storage.
+        #[arg(long)]
+        latest: bool,
+    },
 }
 
 /// Runtime configuration from environment variables.
@@ -114,6 +125,7 @@ pub struct App<S> {
     jobs: Jobs<S>,
     cron: Cron,
     auth: Option<Auth>,
+    backups: Option<BackupConfig>,
     migrator: Option<&'static Migrator>,
     assets: Option<AssetFn>,
     routes: Option<axum::Router<S>>,
@@ -127,6 +139,7 @@ impl<S: Clone + Send + Sync + 'static> Default for App<S> {
             jobs: crate::mail::register_job(Jobs::new(), None),
             cron: Cron::new(),
             auth: None,
+            backups: None,
             migrator: None,
             assets: None,
             routes: None,
@@ -167,6 +180,18 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
     /// Defaults to [`Mailer::from_env`].
     pub fn mailer(mut self, mailer: Mailer) -> Self {
         self.jobs = crate::mail::register_job(self.jobs, Some(mailer));
+        self
+    }
+    /// Enable automated SQLite backups (`VACUUM INTO` -> [`Storage`](crate::Storage)),
+    /// scheduled via cron and available through `app backup` / `app restore`.
+    pub fn backups(mut self, cfg: BackupConfig) -> Self {
+        if let Some(ref expr) = cfg.schedule {
+            self.cron = self
+                .cron
+                .add("northstack.backup", expr, |_| crate::backup::RunBackupJob);
+        }
+        self.jobs = crate::backup::register_job(self.jobs, cfg.clone());
+        self.backups = Some(cfg);
         self
     }
     /// App migrations, usually `&MIGRATOR` where
@@ -283,6 +308,19 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
         crate::telemetry::init();
         let config = Config::try_parse_from(["app"])
             .map_err(|e| anyhow::anyhow!("invalid configuration: {e}"))?;
+
+        if let Mode::Restore { key, latest } = &mode {
+            let bcfg = self.backups.unwrap_or_else(BackupConfig::from_env);
+            let (chosen, size) =
+                crate::backup::cli_restore(&bcfg, &config.database_url, key.as_deref(), *latest)
+                    .await?;
+            println!(
+                "restored {chosen} ({size} bytes) to {}",
+                config.database_url
+            );
+            return Ok(());
+        }
+
         let pool = crate::db::connect(&config.database_url, config.db_max_connections).await?;
 
         let empty = Migrator::DEFAULT;
@@ -290,6 +328,13 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
         if matches!(mode, Mode::Migrate) {
             migrate(&pool, app_migrator).await?;
             tracing::info!("migrations applied");
+            return Ok(());
+        }
+        if matches!(mode, Mode::Backup) {
+            let bcfg = self.backups.unwrap_or_else(BackupConfig::from_env);
+            let rec = crate::backup::run(&pool, &bcfg).await?;
+            println!("backup complete: {} ({} bytes)", rec.key, rec.size_bytes);
+            pool.close().await;
             return Ok(());
         }
         if config.migrate_on_start {
