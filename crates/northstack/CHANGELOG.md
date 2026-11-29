@@ -21,7 +21,8 @@ version's section (`python3 scripts/release.py`).
   headless, overlap frontend/format checks with `cargo clippy` in `just verify`
   / `just ci`, support `E2E_SKIP_BUILD=1` and faster readiness polling in
   `just e2e`, and optimize `.github/workflows/ci.yml` with `mold`,
-  `CARGO_PROFILE_DEV_DEBUG=0`, workspace crate caching, and Playwright caching.
+  `CARGO_PROFILE_DEV_DEBUG=0`, multi-tier Rust caching with content-hashed
+  mtime restoration, and Playwright caching.
 
   **Upgrade:** nothing to do.
 
