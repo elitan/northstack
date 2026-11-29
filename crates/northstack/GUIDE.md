@@ -590,14 +590,52 @@ tx.commit().await?;
   `northstack_emails`: view them in `/_admin` (Mailbox tab) or read them in
   tests with `northstack::mail::sent(&pool).await?`.
 
-### File storage
+### Files
 
-`northstack::Storage::from_env()` stores files on local disk (`STORAGE_DIR`,
-default `data/storage`) in development, and in any S3-compatible bucket (AWS S3,
-Cloudflare R2, Tigris, MinIO) when `S3_BUCKET`, `S3_ENDPOINT`,
-`S3_ACCESS_KEY_ID`, and `S3_SECRET_ACCESS_KEY` are set (`S3_REGION` defaults to
-`auto`). Operations: `put`, `get`, `delete`, `exists`, `list`, and `presign_get`
-(SigV4 presigned URLs on S3).
+Upload a file, get a UUID back. Blobs are stored flat under their UUID (no
+directories, no filename collisions), and metadata lives in `northstack_files`:
+
+```rust
+use northstack::{App, Files};
+
+App::new().files(Files::from_env()) // local disk in dev, S3/R2 when S3_BUCKET is set
+```
+
+- **Database:** reference uploaded files with a normal foreign key column:
+  `avatar_file_id UUID REFERENCES northstack_files(id) ON DELETE SET NULL`.
+- **Frontend:** use the helpers exported from `"northstack"`:
+
+```tsx
+import { uploadFile, fileUrl, deleteFile } from "northstack";
+
+const uploaded = await uploadFile(file); // POST /files -> { id, filename, contentType, sizeBytes, public, ... }
+await api.profile.setAvatar.call({ fileId: uploaded.id });
+// <img src={fileUrl(profile.avatarFileId)} />
+// <a href={fileUrl(doc.fileId, { download: true })}>Download</a>
+```
+
+- **Access control:** when [Authentication and organizations](#authentication-and-organizations)
+  is enabled, `POST /files` requires login and files are private by default:
+  - In a **B2B app** (`.organizations()` enabled), private files are scoped to
+    the uploader's active `org_id` (any member of that org can download; the
+    uploader or an org `Admin`/`Owner` can delete).
+  - In a **B2C app** (auth without `.organizations()`, `org_id` is `NULL`),
+    private files are scoped to `uploaded_by` (only the uploader can download or
+    delete).
+  - Pass `{ public: true }` to `uploadFile` for publicly readable assets like
+    avatars, or disable public uploads with `Files::from_env().allow_public_uploads(false)`.
+- **Security:** served with `X-Content-Type-Options: nosniff` and immutable
+  `Cache-Control`; scriptable types (`text/html`, `image/svg+xml`, JavaScript,
+  XML) are always forced to `Content-Disposition: attachment`. Default size
+  limit is 25 MiB (`Files::max_bytes`).
+- **Server-side & low-level storage:** `northstack::files::{put, meta, get, delete}`
+  operate on `northstack_files` from Rust (e.g. saving a generated export in a
+  background job). Underneath, `northstack::Storage::from_env()` stores blobs on
+  local disk (`STORAGE_DIR`, default `data/storage`) in development, and in any
+  S3-compatible bucket (AWS S3, Cloudflare R2, Tigris, MinIO) when `S3_BUCKET`,
+  `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, and `S3_SECRET_ACCESS_KEY` are set
+  (`S3_REGION` defaults to `auto`), with `put`, `get`, `delete`, `exists`,
+  `list`, and `presign_get`.
 
 ### Ops / admin dashboard (`/_admin`)
 

@@ -1,6 +1,14 @@
 // Everything pages and components import: `import { api, navigate, type Note } from "northstack"`.
 export { api } from "./api";
-export { call, configureClient, RpcClientError } from "./client";
+export {
+  call,
+  configureClient,
+  deleteFile,
+  fileUrl,
+  RpcClientError,
+  uploadFile,
+  type UploadedFile,
+} from "./client";
 export { isRpcError, refresh } from "./react";
 export {
   navigate,

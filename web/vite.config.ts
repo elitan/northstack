@@ -19,6 +19,9 @@ export default defineConfig({
     port: 5173,
     proxy: {
       "/rpc": api,
+      "/files": api,
+      "/auth": api,
+      "/_admin": api,
       "/healthz": api,
     },
   },

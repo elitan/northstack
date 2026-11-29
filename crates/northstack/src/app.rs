@@ -31,6 +31,7 @@ use crate::admin::Admin;
 use crate::auth::Auth;
 use crate::backup::BackupConfig;
 use crate::cron::Cron;
+use crate::files::Files;
 use crate::jobs::{Jobs, WorkerConfig, run_workers};
 use crate::mail::Mailer;
 use crate::rpc::Rpc;
@@ -127,6 +128,7 @@ pub struct App<S> {
     cron: Cron,
     auth: Option<Auth>,
     backups: Option<BackupConfig>,
+    files: Option<Files>,
     admin: Option<Admin>,
     migrator: Option<&'static Migrator>,
     assets: Option<AssetFn>,
@@ -142,6 +144,7 @@ impl<S: Clone + Send + Sync + 'static> Default for App<S> {
             cron: Cron::new(),
             auth: None,
             backups: None,
+            files: None,
             admin: None,
             migrator: None,
             assets: None,
@@ -197,6 +200,12 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
         self.backups = Some(cfg);
         self
     }
+    /// Enable flat, ID-addressed file uploads and downloads (`POST /files`,
+    /// `GET /files/{id}`, `DELETE /files/{id}`), backed by local disk or S3.
+    pub fn files(mut self, files: Files) -> Self {
+        self.files = Some(files);
+        self
+    }
     /// Enable the embedded ops/admin dashboard at `/_admin` (jobs, cron, users,
     /// orgs, captured emails, and backups). Fail-closed by default unless
     /// `ADMIN_TOKEN`, `Admin::allow(...)`, or `Admin::allow_localhost()` grants access.
@@ -245,6 +254,19 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
         let mut router = self.rpc.clone().into_router(state.clone());
         if let Some(extra) = self.routes.clone() {
             router = router.merge(extra.with_state(state));
+        }
+        if let Some(files) = self.files.clone() {
+            let trusted = self
+                .auth
+                .as_ref()
+                .map(|a| a.trusted_origins().to_vec())
+                .unwrap_or_default();
+            router = router.merge(crate::files::router(
+                pool.clone(),
+                files,
+                self.auth.is_some(),
+                trusted,
+            ));
         }
         if let Some(admin) = self.admin.clone() {
             router = router.merge(crate::admin::router(

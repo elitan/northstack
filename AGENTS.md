@@ -86,6 +86,7 @@ crates/northstack/
   src/orgs.rs             Built-in organizations/workspaces: roles, active org, invites
   src/mail.rs             Transactional email (dev/test DB capture, Resend, webhook, job queue)
   src/storage.rs          File storage: local disk and pure-Rust S3 SigV4 client
+  src/files.rs            Flat ID-addressed uploads/downloads (`northstack_files`, `/files`)
   src/backup.rs           Live SQLite `VACUUM INTO` snapshots, upload, retention, restore
   src/rpc.rs              Rpc registry: .query()/.mutation(), Ctx, POST /rpc/{name}
   src/error.rs            RpcError, ErrorCode, ensure! macro
@@ -128,7 +129,8 @@ keep its public API small, and add a test for every behavior change. Apps
 should only need what `lib.rs` exports: `App`, `Admin`, `Auth`, `AuthUser`,
 `AuthSession`, `OAuthProvider`, `AuthOrg`, `OrgRole`, `OrgMember`, `OrgInvite`,
 `Email`, `Mailer`, `SentEmail`, `Storage`, `S3Config`, `StoredObject`,
-`ObjectMeta`, `BackupConfig`, `BackupRecord`, `Rpc`, `Ctx`, `RpcResult`,
+`ObjectMeta`, `Files`, `FileRecord`, `PutFileOptions`, `BackupConfig`,
+`BackupRecord`, `Rpc`, `Ctx`, `RpcResult`,
 `RpcError`, `ErrorCode`, `ensure!`, `Job`, `Jobs`, `enqueue`, `enqueue_with`,
 `EnqueueOptions`, `Cron`, `db`, `cpu`, `testing`, and the re-exported crates
 (`sqlx`, `axum`, `serde`, `chrono`, `uuid`, `ts_rs`, `tokio`, `tracing`).

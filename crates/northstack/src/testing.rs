@@ -144,11 +144,30 @@ impl Client {
 
     /// POST raw bytes; returns status and body.
     pub async fn post_raw(&self, path: &str, body: Vec<u8>) -> (StatusCode, Vec<u8>) {
-        let mut req = Request::post(path).header("content-type", "application/json");
+        self.post_bytes(path, "application/json", body).await
+    }
+
+    /// POST raw bytes with a custom `Content-Type`; returns status and body.
+    pub async fn post_bytes(
+        &self,
+        path: &str,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> (StatusCode, Vec<u8>) {
+        let mut req = Request::post(path).header("content-type", content_type);
         for (k, v) in &self.headers {
             req = req.header(k, v);
         }
         self.send(req.body(Body::from(body)).unwrap()).await
+    }
+
+    /// DELETE a path; returns status and body.
+    pub async fn delete(&self, path: &str) -> (StatusCode, Vec<u8>) {
+        let mut req = Request::delete(path);
+        for (k, v) in &self.headers {
+            req = req.header(k, v);
+        }
+        self.send(req.body(Body::empty()).unwrap()).await
     }
 
     /// GET a path; returns status and body.

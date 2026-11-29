@@ -76,3 +76,89 @@ export async function call<K extends ProcedureName>(
   }
   return (await res.json()) as Output<K>;
 }
+
+/** Metadata returned by `uploadFile` (`POST /files`). */
+export type UploadedFile = {
+  id: string;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+  public: boolean;
+  uploadedBy: string | null;
+  orgId: string | null;
+  createdAt: string;
+};
+
+/** Upload a `File` or `Blob` and get back its UUID + metadata (`POST /files`). */
+export async function uploadFile(
+  file: File | Blob,
+  init?: { filename?: string; public?: boolean; signal?: AbortSignal },
+): Promise<UploadedFile> {
+  const params = new URLSearchParams();
+  const filename = init?.filename ?? ("name" in file && typeof file.name === "string" ? file.name : "");
+  if (filename) params.set("filename", filename);
+  if (init?.public) params.set("public", "true");
+  const qs = params.toString();
+  const res = await fetch(`${options.baseUrl ?? ""}/files${qs ? `?${qs}` : ""}`, {
+    method: "POST",
+    headers: {
+      "content-type": file.type || "application/octet-stream",
+      ...(options.headers?.() ?? {}),
+    },
+    body: file,
+    signal: init?.signal,
+  });
+  if (!res.ok) {
+    let error: RpcError = { code: "INTERNAL", message: `HTTP ${res.status}` };
+    try {
+      const body: unknown = await res.json();
+      if (
+        body !== null &&
+        typeof body === "object" &&
+        "code" in body &&
+        typeof body.code === "string" &&
+        "message" in body &&
+        typeof body.message === "string"
+      ) {
+        error = body as RpcError;
+      }
+    } catch {
+      // keep fallback
+    }
+    throw new RpcClientError("files.upload", res.status, error);
+  }
+  return (await res.json()) as UploadedFile;
+}
+
+/** URL to display or download an uploaded file (`GET /files/{id}`). */
+export function fileUrl(id: string, init?: { download?: boolean }): string {
+  const base = `${options.baseUrl ?? ""}/files/${encodeURIComponent(id)}`;
+  return init?.download ? `${base}?download=1` : base;
+}
+
+/** Delete an uploaded file (`DELETE /files/{id}`). */
+export async function deleteFile(id: string): Promise<void> {
+  const res = await fetch(`${options.baseUrl ?? ""}/files/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    headers: options.headers?.() ?? {},
+  });
+  if (!res.ok) {
+    let error: RpcError = { code: "INTERNAL", message: `HTTP ${res.status}` };
+    try {
+      const body: unknown = await res.json();
+      if (
+        body !== null &&
+        typeof body === "object" &&
+        "code" in body &&
+        typeof body.code === "string" &&
+        "message" in body &&
+        typeof body.message === "string"
+      ) {
+        error = body as RpcError;
+      }
+    } catch {
+      // keep fallback
+    }
+    throw new RpcClientError("files.delete", res.status, error);
+  }
+}

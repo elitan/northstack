@@ -183,6 +183,10 @@ impl Auth {
         self.allow_signup
     }
 
+    pub(crate) fn trusted_origins(&self) -> &[String] {
+        &self.trusted_origins
+    }
+
     pub(crate) fn oauth_provider_by_name(&self, name: &str) -> Option<&OAuthProvider> {
         self.oauth_providers.iter().find(|p| p.name == name)
     }

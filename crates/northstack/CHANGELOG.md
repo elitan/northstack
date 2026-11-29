@@ -10,6 +10,19 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Flat ID-addressed file uploads and downloads (`App::files(Files::from_env())`):
+  adds `northstack_files` migration, `POST /files`, `GET /files/{id}`, and
+  `DELETE /files/{id}` HTTP routes, server-side `files::{put, meta, get, delete}`,
+  and frontend `uploadFile`, `fileUrl`, `deleteFile`, and `UploadedFile` helpers
+  in `"northstack"`. Blobs are stored flat in `Storage` under their UUIDv7 (no
+  directories); when `App::auth` is enabled, private files are scoped to the
+  active organization (B2B) or uploader (B2C when `org_id` is `NULL`). Also
+  proxies `/files`, `/auth`, and `/_admin` in `web/vite.config.ts` during `just dev`.
+
+  **Upgrade:** if you use `App::files`, OAuth (`/auth`), or `/_admin` during
+  `just dev`, add `"/files": api`, `"/auth": api`, and `"/_admin": api` to
+  `server.proxy` in `web/vite.config.ts`. Otherwise nothing to do.
+
 - Built-in ops / admin dashboard (`App::admin(Admin::new())`) at `/_admin`:
   fail-closed by default (authorizes via `ADMIN_TOKEN`, `Admin::allow(|user| ...)`,
   or `Admin::allow_localhost()`), with views and actions for overview stats,
