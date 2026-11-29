@@ -10,6 +10,19 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Fixed two CLI/codegen issues:
+  - `dep_spec()` in the `northstack` CLI now recognizes `git` dependencies in
+    `[workspace.dependencies]` (just like `path` dependencies) and parses the
+    `version` key specifically in inline tables instead of taking the first
+    quoted string.
+  - `gen-ts` no longer emits unused transitive field-type imports into
+    `web/northstack/procedures.ts` for container return/input types such as
+    `Option<AuthSession>` or `Vec<T>`, and now imports generic type arguments
+    for generic named types (e.g. `Page<Order>`), keeping TypeScript's
+    `noUnusedLocals: true` green.
+
+  **Upgrade:** nothing to do.
+
 - Moved both `/_admin` and the `web/` app template to a clean **shadcn/ui Zinc**
   theme:
   - `/_admin` now uses standard shadcn/ui Zinc colors, subtle rounded cards,

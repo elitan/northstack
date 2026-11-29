@@ -1,6 +1,7 @@
 //! TypeScript generation: api.ts nesting and namespace conflicts.
 
-use northstack::{Ctx, Rpc, RpcResult};
+use northstack::serde::{Deserialize, Serialize};
+use northstack::{AuthSession, Ctx, Rpc, RpcResult, TS};
 
 async fn noop(_ctx: Ctx<()>, _input: ()) -> RpcResult<()> {
     Ok(())
@@ -83,5 +84,98 @@ fn removes_stale_files_and_keeps_unchanged_files() {
         before,
         "unchanged file should not be rewritten"
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[derive(Serialize, Deserialize, TS)]
+enum OrderStatus {
+    Pending,
+    Paid,
+}
+
+#[derive(Serialize, Deserialize, TS)]
+struct Order {
+    id: i64,
+    status: OrderStatus,
+}
+
+#[derive(Serialize, Deserialize, TS)]
+struct PageMeta {
+    total: i64,
+}
+
+#[derive(Serialize, Deserialize, TS)]
+struct Page<T: TS> {
+    items: Vec<T>,
+    meta: PageMeta,
+}
+
+async fn get_session(_ctx: Ctx<()>, _input: ()) -> RpcResult<Option<AuthSession>> {
+    Ok(None)
+}
+
+async fn list_orders(_ctx: Ctx<()>, _input: ()) -> RpcResult<Vec<Order>> {
+    Ok(vec![])
+}
+
+async fn page_orders(_ctx: Ctx<()>, _input: ()) -> RpcResult<Page<Order>> {
+    Ok(Page {
+        items: vec![],
+        meta: PageMeta { total: 0 },
+    })
+}
+
+#[test]
+fn procedures_imports_only_direct_types_not_transitive_dependencies() {
+    let dir = std::env::temp_dir().join(format!(
+        "northstack-codegen-{}",
+        northstack::uuid::Uuid::new_v4()
+    ));
+    Rpc::<()>::new()
+        .query("auth.me", get_session)
+        .query("orders.list", list_orders)
+        .query("orders.page", page_orders)
+        .generate_ts(&dir)
+        .unwrap();
+
+    let procs = std::fs::read_to_string(dir.join("procedures.ts")).unwrap();
+    // Direct types used in `Procedures` must be imported.
+    for used in ["AuthSession", "Order", "Page"] {
+        assert!(
+            procs.contains(&format!("import type {{ {used} }}")),
+            "expected import for {used} in procedures.ts:\n{procs}"
+        );
+    }
+    // Transitive field dependencies must NOT be imported into procedures.ts
+    // (they would fail TypeScript's `noUnusedLocals: true`).
+    for transitive in ["AuthUser", "AuthOrg", "OrgRole", "OrderStatus", "PageMeta"] {
+        assert!(
+            !procs.contains(transitive),
+            "unexpected transitive import {transitive} in procedures.ts:\n{procs}"
+        );
+    }
+
+    // All transitive types must still be exported to `types/` and re-exported by `types.ts`.
+    let barrel = std::fs::read_to_string(dir.join("types.ts")).unwrap();
+    for all in [
+        "AuthSession",
+        "AuthUser",
+        "AuthOrg",
+        "OrgRole",
+        "Order",
+        "OrderStatus",
+        "Page",
+        "PageMeta",
+    ] {
+        assert!(
+            dir.join(format!("types/{all}.ts")).is_file(),
+            "missing types/{all}.ts"
+        );
+        assert!(
+            barrel.contains(&format!("export type {{ {all} }}")),
+            "missing {all} in types.ts:\n{barrel}"
+        );
+    }
+
     std::fs::remove_dir_all(dir).unwrap();
 }

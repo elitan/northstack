@@ -641,6 +641,7 @@ impl Drop for TempDir {
 enum Dep {
     Version(String),
     Path,
+    Git,
 }
 
 /// Index of the `northstack = ...` line in `[workspace.dependencies]` (not a
@@ -679,14 +680,91 @@ fn replace_dep(manifest: &str, value: &str) -> Option<String> {
 
 fn dep_spec(manifest: &str) -> Option<Dep> {
     let line = manifest.lines().nth(dep_line(manifest)?)?;
-    let value = line.split_once('=')?.1;
-    if value.contains("path") {
+    let value = line.split_once('=')?.1.trim();
+    if let Some(version) = unquote_toml_str(value) {
+        return Some(Dep::Version(
+            version.trim_start_matches(['=', '^', '~']).to_string(),
+        ));
+    }
+    let entries = inline_table_entries(value)?;
+    if entries.iter().any(|(k, _)| *k == "path") {
         return Some(Dep::Path);
     }
-    let version = value.split('"').nth(1)?;
+    if entries.iter().any(|(k, _)| *k == "git") {
+        return Some(Dep::Git);
+    }
+    let version = entries
+        .iter()
+        .find_map(|(k, v)| (*k == "version").then(|| unquote_toml_str(v)).flatten())?;
     Some(Dep::Version(
         version.trim_start_matches(['=', '^', '~']).to_string(),
     ))
+}
+
+fn unquote_toml_str(s: &str) -> Option<&str> {
+    let s = s.trim();
+    let quote = *s.as_bytes().first()?;
+    if quote != b'"' && quote != b'\'' {
+        return None;
+    }
+    let rest = &s[1..];
+    let mut escaped = false;
+    for (i, b) in rest.bytes().enumerate() {
+        if escaped {
+            escaped = false;
+        } else if b == b'\\' && quote == b'"' {
+            escaped = true;
+        } else if b == quote {
+            return Some(&rest[..i]);
+        }
+    }
+    None
+}
+
+fn inline_table_entries(s: &str) -> Option<Vec<(&str, &str)>> {
+    let inner = s.trim().strip_prefix('{')?;
+    let mut entries = Vec::new();
+    let mut start = 0;
+    let mut depth = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    let mut end_idx = None;
+    for (i, b) in inner.bytes().enumerate() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' && q == b'"' {
+                escaped = true;
+            } else if b == q {
+                quote = None;
+            }
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'[' | b'{' => depth += 1,
+            b']' => depth = depth.saturating_sub(1),
+            b'}' => {
+                if depth == 0 {
+                    end_idx = Some(i);
+                    break;
+                }
+                depth -= 1;
+            }
+            b',' if depth == 0 => {
+                if let Some((k, v)) = inner[start..i].split_once('=') {
+                    entries.push((k.trim(), v.trim()));
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = &inner[start..end_idx?];
+    if let Some((k, v)) = tail.split_once('=') {
+        entries.push((k.trim(), v.trim()));
+    }
+    Some(entries)
 }
 
 /// `1.2.3` as numbers; a pre-release (`1.2.3-rc.1`) sorts before its release.
@@ -746,6 +824,10 @@ fn upgrade(target: Option<&str>, force: bool) -> anyhow::Result<i32> {
         Some(Dep::Path) => bail!(
             "northstack is a path dependency here (the framework repository, or an app made with \
              `--local`); there is no version to upgrade"
+        ),
+        Some(Dep::Git) => bail!(
+            "northstack is a git dependency here; update the git revision in Cargo.toml or \
+             switch to a crates.io version to use `upgrade`"
         ),
         None => bail!("Cargo.toml has no `northstack = ...` line in [workspace.dependencies]"),
     };
@@ -856,16 +938,36 @@ lto = "thin"
     #[test]
     fn dep_spec_reads_common_forms() {
         for (line, want) in [
-            ("northstack = \"=0.2.0\"", "0.2.0"),
-            ("northstack = \"0.2\"", "0.2"),
-            ("northstack= { version = \"^0.2.1\" }", "0.2.1"),
+            ("northstack = \"=0.2.0\"", Dep::Version("0.2.0".into())),
+            ("northstack = \"0.2\"", Dep::Version("0.2".into())),
+            ("northstack = '=0.2.0' # path", Dep::Version("0.2.0".into())),
+            (
+                "northstack= { version = \"^0.2.1\" }",
+                Dep::Version("0.2.1".into()),
+            ),
+            (
+                "northstack = { features = [\"a\", \"b\"], version = \"=0.2.2\" }",
+                Dep::Version("0.2.2".into()),
+            ),
+            (
+                "northstack = { git = \"https://github.com/elitan/northstack\", rev = \"abc123\" }",
+                Dep::Git,
+            ),
+            (
+                "northstack = { git = \"https://github.com/elitan/northstack\", version = \"=0.2.2\" }",
+                Dep::Git,
+            ),
+            (
+                "northstack = { version = \"=0.2.2\", git = \"https://github.com/elitan/northstack\" }",
+                Dep::Git,
+            ),
+            (
+                "northstack = { path = \"../northstack\", version = \"=0.2.2\" }",
+                Dep::Path,
+            ),
         ] {
             let manifest = format!("[workspace.dependencies]\n{line}\n");
-            assert_eq!(
-                dep_spec(&manifest),
-                Some(Dep::Version(want.into())),
-                "{line}"
-            );
+            assert_eq!(dep_spec(&manifest), Some(want), "{line}");
         }
         assert_eq!(
             dep_spec("[workspace.dependencies]\nnorthstack-extra = \"1\"\n"),

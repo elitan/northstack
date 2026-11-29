@@ -52,8 +52,9 @@ impl TsInfo {
     }
 }
 
-/// Export `T` (if it is a named type) or the named types it references
-/// (for `Vec<Note>`, `Option<Note>`, ...), recording imports.
+/// Export `T` (if it is a named type) and any generic type arguments that
+/// appear in `T::name()` (for `Vec<Note>`, `Option<Note>`, `Page<Note>`, ...),
+/// recording only the direct imports needed by `procedures.ts`.
 fn export_type<T: TS + 'static + ?Sized>(
     cfg: &Config,
     imports: &mut Imports,
@@ -64,21 +65,14 @@ fn export_type<T: TS + 'static + ?Sized>(
         error: Option<String>,
     }
     impl TypeVisitor for Collect<'_> {
-        fn visit<T: TS + 'static + ?Sized>(&mut self) {
+        fn visit<U: TS + 'static + ?Sized>(&mut self) {
             if self.error.is_some() {
                 return;
             }
-            match T::output_path() {
-                Some(path) => {
-                    self.imports.insert(T::ident(self.cfg), path);
-                    if let Err(e) = T::export_all(self.cfg) {
-                        self.error = Some(format!("{}: {e}", std::any::type_name::<T>()));
-                    }
-                }
-                // Not a named type itself (e.g. Vec<T>): look inside.
-                None => {
-                    T::visit_dependencies(self);
-                    T::visit_generics(self);
+            if let Some(path) = U::output_path() {
+                self.imports.insert(U::ident(self.cfg), path);
+                if let Err(e) = U::export_all(self.cfg) {
+                    self.error = Some(format!("{}: {e}", std::any::type_name::<U>()));
                 }
             }
         }
@@ -89,6 +83,7 @@ fn export_type<T: TS + 'static + ?Sized>(
         error: None,
     };
     c.visit::<T>();
+    T::visit_generics(&mut c);
     match c.error {
         Some(e) => Err(e),
         None => Ok(()),
