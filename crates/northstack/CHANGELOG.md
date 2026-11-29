@@ -16,14 +16,17 @@ version's section (`python3 scripts/release.py`).
   rebuilds), enable `sqlx/sqlx-toml` on `northstack` so `cli` and `server`
   share one compiled dependency graph, scope `cargo sqlx prepare` to `server/`
   when no other workspace crate uses SQLx query macros and preserve source
-  mtimes across it, run `gen-ts` directly against the compiled binary,
-  only trigger `server/build.rs` on `web/dist` changes in release builds,
-  install headless Chromium (`--only-shell`) in `just e2e` when running
-  headless, overlap frontend/format (and optional `--e2e`) checks with Cargo
-  lint/test in `just verify` / `just ci`, support `E2E_SKIP_BUILD=1` and faster
-  readiness polling in `just e2e`, and optimize `.github/workflows/ci.yml` with
-  `mold`, `CARGO_PROFILE_DEV_DEBUG=0`, multi-tier Rust caching with
-  content-hashed mtime restoration, Playwright caching, and overlapped E2E.
+  mtimes and `server` build fingerprints across it, run `gen-ts` directly
+  against the compiled binary, only trigger `server/build.rs` on `web/dist`
+  changes in release builds, eagerly load layout modules and wrap same-route
+  search/filter updates in React `startTransition` in the router (removing
+  unnecessary Suspense fallback flashes on filter/search changes), install headless
+  Chromium (`--only-shell`) in `just e2e` when running headless, overlap
+  frontend/format (and optional `--e2e`) checks with Cargo lint/test in
+  `just verify` / `just ci`, support `E2E_SKIP_BUILD=1` and faster readiness
+  polling in `just e2e`, and optimize `.github/workflows/ci.yml` with `mold`,
+  `CARGO_PROFILE_DEV_DEBUG=0`, multi-tier Rust caching with content-hashed
+  mtime restoration, Playwright caching, and overlapped E2E.
 
   **Upgrade:** nothing to do.
 

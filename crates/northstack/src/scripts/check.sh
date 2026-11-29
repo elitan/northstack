@@ -212,14 +212,15 @@ step test \
 # or re-checked. Fall back to `--workspace` if another workspace crate adds
 # compile-time SQLx macros, and always restore touched root mtimes afterward.
 sqlx_cache() {
-  local db="${CARGO_TARGET_DIR:-target}/sqlx-prepare.db"
+  local target_dir="${CARGO_TARGET_DIR:-target}"
+  local db="$target_dir/sqlx-prepare.db"
   mkdir -p "$(dirname "$db")"
   rm -f "$db" "$db-wal" "$db-shm"
   local abs_db; abs_db="$(cd "$(dirname "$db")" && pwd)/$(basename "$db")"
   local ts_dir; ts_dir="$(mktemp -d)"
   local tracked=() f i=0
-  for f in server/src/lib.rs server/src/main.rs server/src/bin/*.rs server/tests/*.rs server/tests/*/main.rs \
-           cli/src/main.rs crates/*/src/lib.rs crates/*/src/main.rs crates/*/src/bin/*.rs crates/*/tests/*.rs crates/*/tests/*/main.rs; do
+  for f in server/build.rs server/src/lib.rs server/src/main.rs server/src/bin/*.rs server/tests/*.rs server/tests/*/main.rs \
+           cli/src/main.rs crates/*/build.rs crates/*/src/lib.rs crates/*/src/main.rs crates/*/src/bin/*.rs crates/*/tests/*.rs crates/*/tests/*/main.rs; do
     if [[ -f "$f" ]]; then
       touch -r "$f" "$ts_dir/$i"
       tracked+=("$f")
@@ -244,6 +245,28 @@ sqlx_cache() {
     server_only=0
   fi
 
+  # `cargo sqlx prepare` touches server/build.rs and server/src/lib.rs to force
+  # proc-macro re-expansion, overwriting server's fingerprints and libserver.rmeta
+  # with newer timestamps than `app`, clippy, and test binaries we just built.
+  # Snapshot server's debug metadata/fingerprints first and restore afterward so
+  # the next compile/lint/test stays fresh (and cached CI builds stay warm).
+  local snap_dir=""
+  local dbg_dir="$target_dir/debug"
+  if [[ $server_only == 1 && -d "$dbg_dir/.fingerprint" ]]; then
+    snap_dir="$(mktemp -d)"
+    mkdir -p "$snap_dir/.fingerprint" "$snap_dir/build" "$snap_dir/deps"
+    local fp hash dep
+    for fp in "$dbg_dir/.fingerprint"/server-*; do
+      [[ -e "$fp" ]] || continue
+      cp -a "$fp" "$snap_dir/.fingerprint/"
+      hash="${fp##*-}"
+      [[ -e "$dbg_dir/build/server-$hash" ]] && cp -a "$dbg_dir/build/server-$hash" "$snap_dir/build/"
+      for dep in "$dbg_dir/deps/libserver-$hash.rmeta" "$dbg_dir/deps/server-$hash.d"; do
+        [[ -e "$dep" ]] && cp -a "$dep" "$snap_dir/deps/"
+      done
+    done
+  fi
+
   local rc=0
   if ! DATABASE_URL="sqlite:$abs_db" "$NORTHSTACK" migrate >/dev/null; then
     rc=$?
@@ -257,6 +280,27 @@ sqlx_cache() {
     rm -f server/.sqlx
   else
     DATABASE_URL="sqlite:$abs_db" cargo sqlx prepare --workspace "$@" -- --all-targets || rc=$?
+  fi
+
+  if [[ -n "$snap_dir" ]]; then
+    local p base
+    for p in "$snap_dir/.fingerprint"/*; do
+      [[ -e "$p" ]] || continue
+      base="$(basename "$p")"
+      rm -rf "$dbg_dir/.fingerprint/$base"
+      cp -a "$p" "$dbg_dir/.fingerprint/$base"
+    done
+    for p in "$snap_dir/build"/*; do
+      [[ -e "$p" ]] || continue
+      base="$(basename "$p")"
+      rm -rf "$dbg_dir/build/$base"
+      cp -a "$p" "$dbg_dir/build/$base"
+    done
+    for p in "$snap_dir/deps"/*; do
+      [[ -e "$p" ]] || continue
+      cp -a "$p" "$dbg_dir/deps/"
+    done
+    rm -rf "$snap_dir"
   fi
 
   for i in "${!tracked[@]}"; do

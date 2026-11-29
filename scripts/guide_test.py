@@ -132,6 +132,16 @@ def main() -> None:
     code, out = sh(f"cargo run -q -p northstack --bin northstack -- new {shlex.quote(str(app))} --local {shlex.quote(str(ROOT))}", ROOT, env)
     if code:
         fail("northstack new", out, "`northstack new` failed; see crates/northstack/src/cli.rs (new_app).", tmp)
+    # On Linux, std::fs::copy sets copied file mtimes to now, forcing Cargo to
+    # recompile unchanged app/cli and server/build.rs on every cached CI run.
+    # Mirror mtimes from the source repo for byte-identical copied files.
+    for dst in app.rglob("*"):
+        if ".git" in dst.parts or not dst.is_file():
+            continue
+        src = ROOT / dst.relative_to(app)
+        if src.is_file() and src.read_bytes() == dst.read_bytes():
+            st = src.stat()
+            os.utime(dst, ns=(st.st_atime_ns, st.st_mtime_ns))
     ok("northstack new", t0)
     if (ROOT / "web/node_modules").is_dir():
         (app / "web/node_modules").symlink_to(ROOT / "web/node_modules")

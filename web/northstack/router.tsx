@@ -13,7 +13,17 @@
 // Plain <a href="/notes/1"> links navigate without a full page load.
 
 import { QueryErrorResetBoundary } from "@tanstack/react-query";
-import React, { Component, Suspense, createContext, lazy, useContext, useEffect, useSyncExternalStore } from "react";
+import React, {
+  Component,
+  Suspense,
+  createContext,
+  lazy,
+  startTransition,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { RpcClientError } from "./client";
 
 type Comp = React.ComponentType<any>;
@@ -32,23 +42,23 @@ export type LayoutProps = { children: React.ReactNode; params: Record<string, st
 export type ErrorProps = { error: Error; retry: () => void };
 
 const pageFiles = import.meta.glob("/app/**/page.tsx") as Record<string, Lazy>;
-const layoutFiles = import.meta.glob("/app/**/layout.tsx") as Record<string, Lazy>;
+const layoutFiles = import.meta.glob("/app/**/layout.tsx", { eager: true }) as Record<string, { default: Comp }>;
 const special = import.meta.glob(["/app/not-found.tsx", "/app/error.tsx", "/app/loading.tsx"], {
   eager: true,
 }) as Record<string, { default: Comp }>;
 
-// Each file becomes one React.lazy component, created once.
+// Each page becomes one React.lazy component, created once.
 const lazyCache = new Map<Lazy, Comp>();
 const load = (m: Lazy) => lazyCache.get(m) ?? (lazyCache.set(m, lazy(m)), lazyCache.get(m)!);
 
-type Route = { pattern: string[]; page: Lazy; layouts: Lazy[] };
+type Route = { pattern: string[]; page: Lazy; layouts: Comp[] };
 
 const isGroup = (dir: string) => /^\(.*\)$/.test(dir);
 
-function layoutsFor(dirs: string[]): Lazy[] {
-  const chain: Lazy[] = [];
+function layoutsFor(dirs: string[]): Comp[] {
+  const chain: Comp[] = [];
   for (let i = 0; i <= dirs.length; i++) {
-    const layout = layoutFiles[["/app", ...dirs.slice(0, i), "layout.tsx"].join("/")];
+    const layout = layoutFiles[["/app", ...dirs.slice(0, i), "layout.tsx"].join("/")]?.default;
     if (layout) chain.push(layout);
   }
   return chain;
@@ -118,14 +128,16 @@ export function navigate(href: string, options?: { replace?: boolean }): void {
   if (!options?.replace && !url.hash) scrollTo(0, 0);
 }
 
+const UrlContext = createContext<string | null>(null);
+
 /** The current path, e.g. "/notes/1". */
 export function usePathname(): string {
-  return splitUrl(useSyncExternalStore(subscribe, currentUrl)).pathname;
+  return splitUrl(useContext(UrlContext) ?? currentUrl()).pathname;
 }
 
 /** The current search params (?q=milk). Change them with navigate("?q=..."). */
 export function useSearchParams(): URLSearchParams {
-  return new URLSearchParams(splitUrl(useSyncExternalStore(subscribe, currentUrl)).search);
+  return new URLSearchParams(splitUrl(useContext(UrlContext) ?? currentUrl()).search);
 }
 
 const ParamsContext = createContext<Record<string, string>>({});
@@ -193,7 +205,25 @@ class Boundary extends Component<{ children: React.ReactNode; reset: () => void 
 // --- rendering -------------------------------------------------------------------
 
 function Router() {
-  const url = useSyncExternalStore(subscribe, currentUrl);
+  const [url, setUrl] = useState(currentUrl);
+  const prevPath = useRef(splitUrl(url).pathname);
+  useEffect(
+    () =>
+      subscribe(() => {
+        const next = currentUrl();
+        const nextPath = splitUrl(next).pathname;
+        // Same-route updates (search/filter params) run in a transition so the
+        // current page stays mounted instead of flashing loading.tsx. Route
+        // changes update immediately so the URL and mounted page stay in sync.
+        if (nextPath === prevPath.current) {
+          startTransition(() => setUrl(next));
+        } else {
+          prevPath.current = nextPath;
+          setUrl(next);
+        }
+      }),
+    [],
+  );
   const { pathname, search } = splitUrl(url);
   const m = match(pathname);
   const params = m?.params ?? {};
@@ -214,14 +244,13 @@ function Router() {
     </QueryErrorResetBoundary>
   );
   let node: React.ReactNode = page;
-  for (const layout of [...(m?.route.layouts ?? layoutsFor([]))].reverse()) {
-    const Layout = load(layout);
+  for (const Layout of [...(m?.route.layouts ?? layoutsFor([]))].reverse()) {
     node = <Layout params={params}>{node}</Layout>;
   }
   return (
-    <ParamsContext.Provider value={params}>
-      <Suspense fallback={null}>{node}</Suspense>
-    </ParamsContext.Provider>
+    <UrlContext.Provider value={url}>
+      <ParamsContext.Provider value={params}>{node}</ParamsContext.Provider>
+    </UrlContext.Provider>
   );
 }
 

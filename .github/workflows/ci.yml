@@ -25,7 +25,8 @@ jobs:
       - name: Ensure Rust toolchain
         id: rust
         run: |
-          if ! command -v rustc >/dev/null || ! rustfmt --version >/dev/null 2>&1 || ! cargo-clippy --version >/dev/null 2>&1; then
+          sysroot="$(rustc --print sysroot 2>/dev/null || true)"
+          if [ -z "$sysroot" ] || [ ! -x "$sysroot/bin/rustfmt" ] || [ ! -x "$sysroot/bin/cargo-clippy" ]; then
             rustup toolchain install stable --profile minimal --component rustfmt,clippy
           fi
           id=$({ rustc -Vv; printf '%s\n' "$RUSTFLAGS" "$CARGO_PROFILE_DEV_DEBUG"; } | sha256sum | cut -c1-16)
