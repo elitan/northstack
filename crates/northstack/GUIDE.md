@@ -520,10 +520,10 @@ Enable built-in cookie-session authentication in `server/src/lib.rs`:
 use northstack::{App, Auth};
 
 App::new()
-    .auth(Auth::new())                 // users + sessions
+    .auth(Auth::new().oauth_from_env())                 // users + sessions + Google/GitHub OAuth
 // or with multi-tenant workspaces:
 App::new()
-    .auth(Auth::new().organizations()) // + orgs, roles, active org on session
+    .auth(Auth::new().organizations().oauth_from_env()) // + orgs, roles, active org on session
 ```
 
 - Passwords are hashed with Argon2id on the CPU pool. Sessions are stored in
@@ -531,12 +531,18 @@ App::new()
   cookies (`Secure` outside localhost), and protected by an `Origin` check on
   `POST /rpc/*`.
 - Built-in procedures (generated into `api.auth.*` automatically):
-  `auth.signup`, `auth.login`, `auth.logout`, and `auth.me` (returns
-  `Option<AuthSession>` with `{ user, org }`).
+  `auth.signup`, `auth.login`, `auth.logout`, `auth.me` (returns
+  `Option<AuthSession>` with `{ user, org }`), `auth.providers`,
+  `auth.requestPasswordReset`, `auth.resetPassword`, and `auth.changePassword`.
+- **OAuth (Google / GitHub):** set `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` or
+  `GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET` (plus `APP_URL`), call
+  `.oauth_from_env()` (or `.oauth_google(...)` / `.oauth_github(...)`), and link
+  buttons to `/auth/oauth/google` or `/auth/oauth/github` (with optional
+  `?next=/path`). Verified emails auto-link to existing accounts.
 - When `.organizations()` is enabled, `api.orgs.*` is also registered:
   `orgs.list`, `orgs.create`, `orgs.setActive`, `orgs.members`,
-  `orgs.updateRole`, `orgs.removeMember`, `orgs.invite`, and
-  `orgs.acceptInvite`.
+  `orgs.updateRole`, `orgs.removeMember`, `orgs.invite` (enqueues an invite
+  email and returns `{ token, ... }`), and `orgs.acceptInvite`.
 - In procedures:
 
 ```rust
@@ -561,6 +567,57 @@ pub async fn delete(ctx: Ctx<AppState>, input: ProjectId) -> RpcResult<()> {
   section with a nested `layout.tsx` that checks `api.auth.me.useQuery(null)`.
 - In integration tests, `testing::Client` keeps a cookie jar automatically, so
   calling `client.call("auth.signup", ...)` authenticates subsequent requests.
+
+### Email
+
+Send transactional email through the built-in job queue (inside the same
+transaction as the write that triggered it):
+
+```rust
+let mut tx = northstack::db::begin(&ctx.state.db).await?;
+// ... insert rows ...
+northstack::mail::enqueue(
+    &mut *tx,
+    northstack::Email::new("alice@example.com", "Welcome", "Glad you're here."),
+).await?;
+tx.commit().await?;
+```
+
+- By default (`Mailer::from_env()`), setting `RESEND_API_KEY` sends via Resend
+  and setting `MAIL_WEBHOOK_URL` (+ optional `MAIL_WEBHOOK_SECRET`) posts JSON
+  to a webhook (`MAIL_FROM` sets the default sender).
+- When neither is set (local dev and tests), emails are captured in
+  `northstack_emails`: view them in `/_admin` (Mailbox tab) or read them in
+  tests with `northstack::mail::sent(&pool).await?`.
+
+### File storage
+
+`northstack::Storage::from_env()` stores files on local disk (`STORAGE_DIR`,
+default `data/storage`) in development, and in any S3-compatible bucket (AWS S3,
+Cloudflare R2, Tigris, MinIO) when `S3_BUCKET`, `S3_ENDPOINT`,
+`S3_ACCESS_KEY_ID`, and `S3_SECRET_ACCESS_KEY` are set (`S3_REGION` defaults to
+`auto`). Operations: `put`, `get`, `delete`, `exists`, `list`, and `presign_get`
+(SigV4 presigned URLs on S3).
+
+### Ops / admin dashboard (`/_admin`)
+
+Enable the embedded ops dashboard in `server/src/lib.rs`:
+
+```rust
+use northstack::{Admin, App};
+
+App::new()
+    .admin(Admin::new()) // authorizes via ADMIN_TOKEN env var (fail-closed if unset)
+// or allow specific logged-in users:
+App::new()
+    .admin(Admin::new().allow(|u| u.email.ends_with("@mycompany.com")))
+```
+
+`/_admin` shows database stats, jobs (inspect payloads/errors and retry `dead`
+jobs), cron schedules (with "Run now"), users and organizations, the captured
+dev mailbox, and backup history / on-demand backups. It is fail-closed by
+default unless `ADMIN_TOKEN`, `Admin::allow(...)`, or `Admin::allow_localhost()`
+grants access.
 
 ### Errors
 
@@ -887,7 +944,7 @@ file can be corrupted. Migrations run at startup. Zero-downtime deploys are
 fine: the old and new process share the file for a moment, and SQLite
 coordinates them.
 
-One binary, four modes:
+One binary, six modes:
 
 | Command | Runs |
 |---|---|
@@ -895,6 +952,8 @@ One binary, four modes:
 | `app serve` | HTTP only |
 | `app worker` | Job workers and cron only |
 | `app migrate` | Apply migrations and exit |
+| `app backup` | Take a live `VACUUM INTO` snapshot and upload to configured storage |
+| `app restore <key>` | Download a backup (`--latest` for the newest) and replace the database file |
 
 Configuration (environment):
 
@@ -916,10 +975,14 @@ don't run several copies behind a load balancer, each would get its own file.
 `app serve` and `app worker` exist to run HTTP and jobs as separate processes
 on the same machine and volume.
 
-**Backups.** Copy the file safely while the app runs with SQLite's `VACUUM
-INTO` (a consistent snapshot) or stream it to object storage with
-[Litestream](https://litestream.io). A built-in backup command isn't there yet
-([Not built yet](#not-built-yet)).
+**Backups.** Enable built-in scheduled snapshots with
+`.backups(northstack::BackupConfig::from_env())` on `App`: northstack takes a
+consistent `VACUUM INTO` snapshot on a cron schedule (`BACKUP_SCHEDULE`, default
+daily at 03:00 UTC), uploads it to S3-compatible storage (`BACKUP_S3_*`, falling
+back to `S3_*` or local `BACKUP_DIR`), and prunes old snapshots (`BACKUP_KEEP`,
+default 14). Run on demand with `app backup` or `/_admin`, and restore with
+`app restore --latest`. For continuous sub-second replication, you can also run
+[Litestream](https://litestream.io).
 
 **Measured** against an equivalent Next.js 16 + Kysely + Postgres 16 app, each
 container limited to 1 CPU and 512 MB: about 6 MB of memory at rest and 12 MB
@@ -1002,14 +1065,10 @@ of them should change.
 
 ## Not built yet
 
-- **OAuth & magic links.** Email + password authentication and organizations
-  are built in ([Authentication and organizations](#authentication-and-organizations));
-  OAuth providers (Google/GitHub) and magic links / password resets are planned.
-- **Backups.** Planned: a built-in snapshot (`VACUUM INTO`) uploaded to
-  S3-compatible storage on a schedule. Until then, use Litestream or copy a
-  `VACUUM INTO` snapshot yourself.
-- Admin UI, file storage, realtime updates, rate limiting, security headers,
-  audit logging, OpenTelemetry.
+- **Magic links & email verification** (password auth, password reset,
+  Google/GitHub OAuth, and organizations are built in).
+- Realtime updates (SSE/WebSockets), rate limiting, security headers, audit
+  logging, OpenTelemetry.
 - Generated insert/update types per table (deliberately: inputs are written by
   hand so clients can't set columns they shouldn't).
 - Exact decimals (store cents as `INTEGER`), arrays (use `JSON` or a child
