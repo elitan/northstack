@@ -10,6 +10,8 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+## 0.3.0
+
 - Updated `GUIDE.md`, crate `README.md`, and app template docs (`AGENTS.md`,
   `README.md`) to document the full batteries-included stack and all `/_admin`
   capabilities (fail-closed auth, password reset, file controls, pending
