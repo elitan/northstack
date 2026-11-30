@@ -10,6 +10,14 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Updated `GUIDE.md`, crate `README.md`, and app template docs (`AGENTS.md`,
+  `README.md`) to document the full batteries-included stack and all `/_admin`
+  capabilities (fail-closed auth, password reset, file controls, pending
+  invites, queue/mailbox hygiene, backup downloads, read-only SQLite explorer,
+  and audit log).
+
+  **Upgrade:** nothing to do.
+
 - Expanded `/_admin` with 8 built-in operations & inspection features:
   - **Set / reset user password** (`POST /_admin/api/users/{id}/password`) in
     the User sheet, with one-click password generation and optional session

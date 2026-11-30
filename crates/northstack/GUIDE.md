@@ -648,14 +648,42 @@ App::new()
     .admin(Admin::new()) // authorizes via ADMIN_TOKEN env var (fail-closed if unset)
 // or allow specific logged-in users:
 App::new()
-    .admin(Admin::new().allow(|u| u.email.ends_with("@mycompany.com")))
+    .admin(Admin::new().allow(|u| u.email == "founder@mycompany.com"))
 ```
 
-`/_admin` shows database stats, jobs (inspect payloads/errors and retry `dead`
-jobs), cron schedules (with "Run now"), users and organizations, the captured
-dev mailbox, and backup history / on-demand backups. It is fail-closed by
-default unless `ADMIN_TOKEN`, `Admin::allow(...)`, or `Admin::allow_localhost()`
-grants access.
+- **Fail-closed by default:** `/_admin/api/*` denies all requests (including
+  normal logged-in app users) unless authorized by:
+  1. `ADMIN_TOKEN` env var (or `Admin::new().token("...")`): shows a sign-in
+     screen that sets an `HttpOnly` `ns_admin` cookie (and enables the sidebar
+     **Sign out** button), or accepts `Authorization: Bearer <token>`.
+  2. `Admin::allow(|user| ...)`: grants access to matching authenticated
+     `AuthUser` sessions (if your app has open signup without email
+     verification, match specific user IDs or an explicit flag rather than a
+     broad email domain).
+  3. `Admin::allow_localhost()`: allows unauthenticated loopback requests
+     (`localhost`, `127.0.0.1`, `[::1]`) for local development.
+- **Included views** (with `⌘K` command dialog, `G <key>` navigation chords,
+  `/` search focus, and light/dark/system shadcn/ui Zinc theme):
+  - **Overview:** database size, WAL mode, job health bar, dead-job alerts,
+    upcoming cron schedules, and recent backups.
+  - **Jobs & Cron:** inspect payloads and errors, retry single or all dead
+    jobs, purge `done` or clear `dead` jobs, and fire any cron schedule now.
+  - **Users & Orgs:** create users and organizations, edit profiles and slugs,
+    set or generate Argon2id passwords (with optional session revocation),
+    manage org members/roles, revoke pending invites, block/unblock accounts,
+    revoke sessions, or impersonate an active user for 1 hour.
+  - **Files:** filter Public/Private, preview images, toggle visibility,
+    download, or delete both the `northstack_files` row and its `Storage` blob.
+  - **Mailbox:** inspect captured dev emails (HTML/text + detected link actions)
+    and clear the mailbox.
+  - **Database:** read-only SQLite table explorer grouping App Tables and
+    System Tables, with search, pagination, row JSON inspector, and automatic
+    redaction (`••••••••`) of `password_hash`, `token_hash`, `access_token`,
+    and `refresh_token`.
+  - **Backups:** run on-demand `VACUUM INTO` snapshots, download raw `.db`
+    files, or copy the `app restore <key>` CLI command.
+  - **Activity:** searchable audit log (`northstack_admin_audit`) recording
+    actor, action, target, and detail for every mutating `/_admin` action.
 
 ### Errors
 
@@ -1117,8 +1145,9 @@ of them should change.
 
 - **Magic links & email verification** (password auth, password reset,
   Google/GitHub OAuth, and organizations are built in).
-- Realtime updates (SSE/WebSockets), rate limiting, security headers, audit
-  logging, OpenTelemetry.
+- Realtime updates (SSE/WebSockets), rate limiting, security headers, app-level
+  domain audit logging (`/_admin` actions are logged automatically in
+  `northstack_admin_audit`), OpenTelemetry.
 - Generated insert/update types per table (deliberately: inputs are written by
   hand so clients can't set columns they shouldn't).
 - Exact decimals (store cents as `INTEGER`), arrays (use `JSON` or a child

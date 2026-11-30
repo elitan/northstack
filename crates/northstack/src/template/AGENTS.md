@@ -1,8 +1,10 @@
 # AGENTS.md
 
 This repo is a northstack app: Rust (axum + sqlx/SQLite) on the server, React +
-TypeScript in the browser with Next.js-style folder routing (`web/app/`), typed
-RPC in between, shipped as one binary.
+TypeScript + Tailwind CSS v4 + shadcn/ui (`web/components/ui/`) in the browser
+with Next.js-style folder routing (`web/app/`), typed RPC in between, and
+built-in opt-in auth, organizations, email, file storage, backups, and `/_admin`
+ops dashboard — shipped as one binary.
 
 **Read [docs/northstack.md](docs/northstack.md) before your first change.** It
 is the framework guide for the exact northstack version this app uses: the

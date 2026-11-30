@@ -103,10 +103,11 @@ crates/northstack/
   src/scripts/*.sh        check, dev, e2e, new-feature, remove-example (embedded in the CLI)
   src/template/           AGENTS.md and README.md that `northstack new` writes
   src/bin/northstack.rs   The globally installed command (`cargo install northstack`)
-  migrations/             The framework's own table (northstack_jobs)
+  migrations/             Framework tables (jobs, auth, orgs, mail, files, backups, admin audit)
   tests/                  Framework tests (jobs, database, schema generation, codegen)
   GUIDE.md                The guide; apps get it as docs/northstack.md
   CHANGELOG.md            Every release, with upgrade steps; `just upgrade` prints them
+docs/screenshots/         README screenshots of `/_admin` (excluded from `northstack new`)
 scripts/guide_test.py     Tests `northstack new` and the guide (see above)
 scripts/release.py        Releases a version (see "Releasing a version")
 scripts/release_notes.py  Checks a release tag and prints its changelog section
