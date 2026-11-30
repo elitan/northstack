@@ -1,9 +1,10 @@
 // The root layout: wraps every page. Pages render inside {children}.
 import "./styles.css";
-import { usePathname, type LayoutProps } from "northstack";
+import { usePathname, useRealtime, type LayoutProps } from "northstack";
 import { cn } from "@/lib/utils";
 
 export default function RootLayout({ children }: LayoutProps) {
+  useRealtime();
   const pathname = usePathname();
   const navClass = (href: string) =>
     cn(

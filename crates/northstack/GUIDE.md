@@ -637,6 +637,45 @@ await api.profile.setAvatar.call({ fileId: uploaded.id });
   (`S3_REGION` defaults to `auto`), with `put`, `get`, `delete`, `exists`,
   `list`, and `presign_get`.
 
+### Realtime (SSE)
+
+Push live query invalidations and custom JSON events to connected browsers over
+Server-Sent Events (`GET /events`) with no Redis or extra process:
+
+```rust
+use northstack::{App, Realtime};
+
+App::new().realtime(Realtime::new())
+```
+
+- **From procedures:** call `ctx.realtime()` after committing a write:
+
+```rust
+if let Some(rt) = ctx.realtime() {
+    rt.invalidate("notes");                              // refetch api.notes.* on all clients
+    rt.invalidate_org(org.id, "projects");               // only sessions in this org
+    rt.invalidate_user(user.id, "notifications");        // only this user's sessions
+    rt.publish_org(org.id, "chat.message", &message);    // custom JSON event
+}
+```
+
+  `invalidate_many`, `invalidate_org_many`, `invalidate_user_many`, `publish`,
+  and `publish_user` follow the same pattern. Pass `"notes.list"` to target a
+  single query or `"*"` to refetch everything.
+- **From background jobs:** clone the same `Realtime` handle into both
+  `App::realtime(rt.clone())` and `AppState` (it wraps an `Arc`).
+- **Access control:** when [Authentication and organizations](#authentication-and-organizations)
+  is enabled, `GET /events` requires login by default (`401 UNAUTHORIZED`
+  otherwise) and automatically scopes delivery to the session's user and active
+  org. Call `Realtime::new().allow_anonymous()` if logged-out visitors should
+  also receive global (`invalidate` / `publish`) events.
+- **Reliability:** `GET /events` disables gzip compression and proxy buffering
+  (`X-Accel-Buffering: no`), sends periodic SSE keepalives (`Realtime::keepalive`,
+  default 15 s), closes open streams cleanly on SIGTERM/SIGINT, and automatically
+  refetches queries on reconnect or if a slow client lags behind the buffer
+  (`resync`). Switching orgs or logging in/out automatically reconnects the
+  stream so the server re-reads the updated session cookie.
+
 ### Ops / admin dashboard (`/_admin`)
 
 Enable the embedded ops dashboard in `server/src/lib.rs`:
@@ -810,6 +849,8 @@ export default function NotePage({ params }: PageProps<{ id: string }>) {
 | `api.ns.mutation.useMutation({ onSuccess })` | Writes: `.mutate(input)`, `.isPending`, `.error`, `.data`. After success, `onSuccess` runs, then **every query refetches**, so nothing needs listing. |
 | `api.ns.proc.call(input)` | Plain async call, outside React (mutations also refetch) |
 | `refresh()` | Refetch everything (e.g. after a change the page didn't make) |
+| `useRealtime({ enabled })` | Keeps the shared `GET /events` SSE stream open (live query invalidation) and returns `"idle" \| "connecting" \| "open" \| "reconnecting"` |
+| `useEvent<T>(name, handler)` | Subscribes to a named server event from `Realtime::publish*` (pass `"*"` for all events); keeps the SSE stream open while mounted |
 | `isRpcError(error, "CONFLICT")` | Check an error's code |
 
 To leave a page after a mutation (e.g. after a delete), navigate in
@@ -1145,9 +1186,9 @@ of them should change.
 
 - **Magic links & email verification** (password auth, password reset,
   Google/GitHub OAuth, and organizations are built in).
-- Realtime updates (SSE/WebSockets), rate limiting, security headers, app-level
-  domain audit logging (`/_admin` actions are logged automatically in
-  `northstack_admin_audit`), OpenTelemetry.
+- WebSockets (server-push SSE is built in via `App::realtime`), rate limiting,
+  security headers, app-level domain audit logging (`/_admin` actions are logged
+  automatically in `northstack_admin_audit`), OpenTelemetry.
 - Generated insert/update types per table (deliberately: inputs are written by
   hand so clients can't set columns they shouldn't).
 - Exact decimals (store cents as `INTEGER`), arrays (use `JSON` or a child

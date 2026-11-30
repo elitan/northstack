@@ -27,6 +27,7 @@ pub mod jobs;
 pub mod mail;
 pub mod oauth;
 pub mod orgs;
+pub mod realtime;
 pub mod rpc;
 pub mod schema;
 pub mod storage;
@@ -45,6 +46,7 @@ pub use jobs::{EnqueueOptions, Job, Jobs, WorkerConfig, enqueue, enqueue_with};
 pub use mail::{Email, Mailer, SentEmail};
 pub use oauth::OAuthProvider;
 pub use orgs::{AuthOrg, OrgInvite, OrgMember, OrgRole};
+pub use realtime::Realtime;
 pub use rpc::{Ctx, Kind, Rpc};
 pub use storage::{ObjectMeta, S3Config, Storage, StoredObject};
 

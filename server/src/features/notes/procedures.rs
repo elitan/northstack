@@ -41,6 +41,9 @@ pub async fn create(ctx: Ctx<AppState>, input: CreateNoteInput) -> RpcResult<Not
     let note = db::insert(&mut *tx, title, &body, priority).await?;
     northstack::enqueue(&mut *tx, &AnalyzeNote { note_id: note.id }).await?;
     tx.commit().await?;
+    if let Some(rt) = ctx.realtime() {
+        rt.invalidate("notes");
+    }
     Ok(note)
 }
 
@@ -63,11 +66,17 @@ pub async fn update(ctx: Ctx<AppState>, input: UpdateNoteInput) -> RpcResult<Not
         northstack::enqueue(&mut *tx, &AnalyzeNote { note_id: note.id }).await?;
     }
     tx.commit().await?;
+    if let Some(rt) = ctx.realtime() {
+        rt.invalidate("notes");
+    }
     Ok(note)
 }
 
 pub async fn delete(ctx: Ctx<AppState>, input: NoteId) -> RpcResult<DeleteNoteOutput> {
     let deleted = db::delete(&ctx.state.db, input.id).await?;
+    if deleted && let Some(rt) = ctx.realtime() {
+        rt.invalidate("notes");
+    }
     Ok(DeleteNoteOutput { deleted })
 }
 

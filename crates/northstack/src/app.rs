@@ -24,6 +24,7 @@ use rust_embed::RustEmbed;
 use sqlx::SqlitePool;
 use sqlx::migrate::Migrator;
 use tokio_util::sync::CancellationToken;
+use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::trace::TraceLayer;
 
@@ -34,6 +35,7 @@ use crate::cron::Cron;
 use crate::files::Files;
 use crate::jobs::{Jobs, WorkerConfig, run_workers};
 use crate::mail::Mailer;
+use crate::realtime::Realtime;
 use crate::rpc::Rpc;
 
 static NORTHSTACK_MIGRATOR: Migrator = sqlx::migrate!("./migrations");
@@ -130,6 +132,7 @@ pub struct App<S> {
     backups: Option<BackupConfig>,
     files: Option<Files>,
     admin: Option<Admin>,
+    realtime: Option<Realtime>,
     migrator: Option<&'static Migrator>,
     assets: Option<AssetFn>,
     routes: Option<axum::Router<S>>,
@@ -146,6 +149,7 @@ impl<S: Clone + Send + Sync + 'static> Default for App<S> {
             backups: None,
             files: None,
             admin: None,
+            realtime: None,
             migrator: None,
             assets: None,
             routes: None,
@@ -213,6 +217,12 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
         self.admin = Some(admin);
         self
     }
+    /// Enable built-in Server-Sent Events realtime push (`GET /events`) and
+    /// `ctx.realtime()` in procedures.
+    pub fn realtime(mut self, realtime: Realtime) -> Self {
+        self.realtime = Some(realtime);
+        self
+    }
     /// App migrations, usually `&MIGRATOR` where
     /// `static MIGRATOR: Migrator = sqlx::migrate!();`.
     pub fn migrations(mut self, migrator: &'static Migrator) -> Self {
@@ -248,9 +258,24 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
     pub fn cron_ref(&self) -> &Cron {
         &self.cron
     }
+    pub fn realtime_ref(&self) -> Option<&Realtime> {
+        self.realtime.as_ref()
+    }
 
     /// Build the HTTP router. Exposed for tests.
     pub fn router(&self, state: S, pool: SqlitePool, request_timeout: Duration) -> axum::Router {
+        self.router_with_shutdown(state, pool, request_timeout, CancellationToken::new())
+    }
+
+    /// Build the HTTP router with a shutdown token that terminates open SSE
+    /// streams when cancelled.
+    pub fn router_with_shutdown(
+        &self,
+        state: S,
+        pool: SqlitePool,
+        request_timeout: Duration,
+        shutdown: CancellationToken,
+    ) -> axum::Router {
         let mut router = self.rpc.clone().into_router(state.clone());
         if let Some(extra) = self.routes.clone() {
             router = router.merge(extra.with_state(state));
@@ -277,6 +302,15 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
                 self.files.clone(),
                 admin,
             ));
+        }
+        if let Some(realtime) = self.realtime.clone() {
+            router = router
+                .merge(crate::realtime::router(
+                    realtime.clone(),
+                    self.auth.is_some(),
+                    shutdown,
+                ))
+                .layer(axum::Extension(realtime));
         }
         if let Some(auth) = self.auth.clone() {
             router = router.merge(crate::oauth::router(pool.clone(), auth.clone()));
@@ -312,7 +346,11 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
                 StatusCode::REQUEST_TIMEOUT,
                 request_timeout,
             ))
-            .layer(tower_http::compression::CompressionLayer::new())
+            .layer(
+                tower_http::compression::CompressionLayer::new().compress_when(
+                    DefaultPredicate::new().and(NotForContentType::const_new("text/event-stream")),
+                ),
+            )
             .layer(PropagateRequestIdLayer::new(request_id.clone()))
             .layer(TraceLayer::new_for_http().make_span_with(move |req: &axum::http::Request<_>| {
                 let id = req
@@ -420,10 +458,11 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
             tasks.spawn(cron.run(pool.clone(), shutdown.clone()));
         }
         if let Some((addr, listener)) = listener {
-            let router = self.router(
+            let router = self.router_with_shutdown(
                 state.clone(),
                 pool.clone(),
                 Duration::from_secs(config.request_timeout_secs),
+                shutdown.clone(),
             );
             tracing::info!(%addr, procedures = self.rpc.names().len(), "http listening");
             let token = shutdown.clone();

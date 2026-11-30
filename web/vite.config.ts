@@ -27,6 +27,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       "/rpc": api,
+      "/events": api,
       "/files": api,
       "/auth": api,
       "/_admin": api,

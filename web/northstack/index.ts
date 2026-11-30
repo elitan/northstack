@@ -12,6 +12,15 @@ export {
 } from "./client";
 export { isRpcError, refresh } from "./react";
 export {
+  connectRealtime,
+  disconnectRealtime,
+  onEvent,
+  reconnectRealtime,
+  useEvent,
+  useRealtime,
+  type RealtimeStatus,
+} from "./realtime";
+export {
   navigate,
   notFound,
   useParams,

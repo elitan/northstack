@@ -10,6 +10,24 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Built-in realtime server push via Server-Sent Events (`App::realtime(Realtime::new())`):
+  adds `GET /events` (fail-closed `401` when `App::auth` is enabled unless
+  `Realtime::allow_anonymous()` is set, with `X-Accel-Buffering: no`,
+  non-compressed streaming, keepalives, lag `resync`, and clean SIGTERM
+  shutdown), `ctx.realtime()` in RPC procedures, `Realtime::{invalidate,
+  invalidate_many, invalidate_user, invalidate_user_many, invalidate_org,
+  invalidate_org_many, publish, publish_user, publish_org, subscribers}`, and
+  frontend `useRealtime`, `useEvent`, `onEvent`, `connectRealtime`,
+  `disconnectRealtime`, `reconnectRealtime`, and `RealtimeStatus` helpers in
+  `"northstack"` (with automatic TanStack Query invalidation, reconnect
+  resync, and automatic stream reconnect after auth/org session mutations).
+  Also proxies `/events` in `web/vite.config.ts` during `just dev` and enables
+  live multi-tab sync in the example notes app.
+
+  **Upgrade:** if you enable `App::realtime` during `just dev`, add
+  `"/events": api` to `server.proxy` in `web/vite.config.ts`. Otherwise nothing
+  to do.
+
 ## 0.3.0
 
 - Updated `GUIDE.md`, crate `README.md`, and app template docs (`AGENTS.md`,

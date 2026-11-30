@@ -17,6 +17,29 @@ export function refresh(): Promise<void> {
   return queryClient.invalidateQueries();
 }
 
+const SESSION_MUTATIONS = new Set([
+  "auth.login",
+  "auth.signup",
+  "auth.logout",
+  "auth.resetPassword",
+  "orgs.create",
+  "orgs.setActive",
+  "orgs.acceptInvite",
+]);
+
+let onSessionChange: (() => void) | null = null;
+
+/** Internal hook registered by `realtime.ts` to refresh the SSE stream on auth/org changes. */
+export function setSessionChangeHandler(fn: () => void): void {
+  onSessionChange = fn;
+}
+
+function notifyIfSessionChanged(name: string): void {
+  if (SESSION_MUTATIONS.has(name)) {
+    onSessionChange?.();
+  }
+}
+
 type QueryOptions<K extends QueryName> = {
   /** Poll: refetch every N ms (or decide from the current data; false stops). */
   refetchInterval?: number | false | ((data: Output<K> | undefined) => number | false);
@@ -71,6 +94,7 @@ export function mutation<K extends MutationName>(name: K) {
       useTanstackMutation<Output<K>, RpcClientError, Input<K>>({
         mutationFn: (input) => call(name, input),
         onSuccess: async (data, input) => {
+          notifyIfSessionChanged(name as string);
           await options?.onSuccess?.(data, input);
           await queryClient.invalidateQueries();
         },
@@ -78,6 +102,7 @@ export function mutation<K extends MutationName>(name: K) {
     /** Call it directly (e.g. from an event handler), then refetch queries. */
     call: async (input: Input<K>): Promise<Output<K>> => {
       const out = await call(name, input);
+      notifyIfSessionChanged(name as string);
       await queryClient.invalidateQueries();
       return out;
     },

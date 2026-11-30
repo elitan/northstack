@@ -7,7 +7,7 @@ pub mod state;
 
 pub use state::AppState;
 
-use northstack::App;
+use northstack::{App, Realtime};
 use sqlx::migrate::Migrator;
 
 /// App migrations from `server/migrations`.
@@ -23,6 +23,7 @@ pub fn build() -> App<AppState> {
     App::new()
         .migrations(&MIGRATOR)
         .frontend::<Assets>()
+        .realtime(Realtime::new())
         .rpc(features::notes::rpc())
         .jobs(features::notes::jobs())
         .cron(features::notes::cron())

@@ -29,6 +29,7 @@ use crate::auth::AuthUser;
 use crate::codegen::TsInfo;
 use crate::error::RpcError;
 use crate::orgs::AuthOrg;
+use crate::realtime::Realtime;
 
 /// Request context passed to every procedure.
 pub struct Ctx<S> {
@@ -76,6 +77,12 @@ impl<S> Ctx<S> {
         let _ = self.require_user()?;
         self.org()
             .ok_or_else(|| RpcError::forbidden("no active organization"))
+    }
+
+    /// The realtime SSE broadcaster, when [`App::realtime`](crate::App::realtime)
+    /// is enabled.
+    pub fn realtime(&self) -> Option<Realtime> {
+        self.ext::<Realtime>()
     }
 
     /// Header value as a string, if present and valid UTF-8.

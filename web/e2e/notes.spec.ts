@@ -55,3 +55,24 @@ test("notes: create, count, filter, edit, delete", async ({ page }) => {
   await page.goto(url);
   await expect(page.getByRole("heading", { name: "Not found" })).toBeVisible();
 });
+
+test("notes: live SSE updates across two tabs", async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const tabA = await ctx.newPage();
+  const tabB = await ctx.newPage();
+  try {
+    await tabA.goto("/");
+    await tabB.goto("/");
+    await expect(tabA.getByRole("heading", { name: "Notes" })).toBeVisible();
+    await expect(tabB.getByRole("heading", { name: "Notes" })).toBeVisible();
+
+    const title = `Realtime ${Date.now()}`;
+    await tabA.getByLabel("Title").fill(title);
+    await tabA.getByRole("button", { name: "Add note" }).click();
+
+    // Tab B updates automatically via SSE without reloading.
+    await expect(tabB.locator("li", { hasText: title })).toBeVisible({ timeout: 5_000 });
+  } finally {
+    await ctx.close();
+  }
+});

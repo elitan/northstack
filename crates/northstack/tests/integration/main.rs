@@ -11,5 +11,6 @@ mod db;
 mod files;
 mod jobs;
 mod mail;
+mod realtime;
 mod schema;
 mod storage;

@@ -42,6 +42,11 @@ export function configureClient(next: ClientOptions): void {
   options = { ...options, ...next };
 }
 
+/** Configured API base URL prefix (empty string for same-origin). */
+export function clientBaseUrl(): string {
+  return options.baseUrl ?? "";
+}
+
 /** Call a procedure by name. Input and output are fully typed. */
 export async function call<K extends ProcedureName>(
   name: K,
