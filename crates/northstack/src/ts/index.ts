@@ -10,7 +10,12 @@ export {
   type UploadedFile,
 } from "./client";
 export { isRpcError, refresh } from "./react";
-export { useRealtime, type RealtimeStatus } from "./realtime";
+export {
+  useRealtime,
+  type RealtimeEvent,
+  type RealtimeOptions,
+  type RealtimeStatus,
+} from "./realtime";
 export {
   navigate,
   notFound,

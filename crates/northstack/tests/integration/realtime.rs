@@ -40,6 +40,41 @@ async fn read_sse_until(
     acc
 }
 
+/// Drain the SSE stream and assert it reaches clean EOF (`None`) before `timeout`.
+async fn assert_sse_eof(stream: &mut BodyDataStream, timeout: Duration) -> String {
+    let mut acc = String::new();
+    let deadline = tokio::time::sleep(timeout);
+    tokio::pin!(deadline);
+
+    loop {
+        let next_chunk = std::future::poll_fn(|cx| Pin::new(&mut *stream).poll_next(cx));
+        tokio::select! {
+            _ = &mut deadline => panic!("timed out waiting for SSE EOF; buffered so far: {acc:?}"),
+            chunk = next_chunk => match chunk {
+                Some(Ok(bytes)) => acc.push_str(&String::from_utf8_lossy(&bytes)),
+                Some(Err(e)) => panic!("SSE body error: {e}"),
+                None => return acc,
+            }
+        }
+    }
+}
+
+/// Poll until `rt.subscribers() == expected` or panic after `timeout`.
+async fn wait_for_subscribers(rt: &Realtime, expected: usize, timeout: Duration) {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if rt.subscribers() == expected {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for subscribers == {expected}, got {}",
+            rt.subscribers()
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 async fn open_sse(
     router: &axum::Router,
     cookie: Option<&str>,
@@ -88,7 +123,10 @@ async fn sse_stream_invalidate_publish_and_no_gzip() {
             .unwrap()
             .starts_with("text/event-stream")
     );
-    assert_eq!(res.headers().get("cache-control").unwrap(), "no-cache");
+    assert_eq!(
+        res.headers().get("cache-control").unwrap(),
+        "no-cache, no-transform"
+    );
     assert_eq!(res.headers().get("x-accel-buffering").unwrap(), "no");
     assert!(
         res.headers().get("content-encoding").is_none(),
@@ -106,6 +144,10 @@ async fn sse_stream_invalidate_publish_and_no_gzip() {
     // Publish through an RPC procedure via `ctx.realtime()`.
     let client = Client::new(router.clone());
     let (): () = client.call("items.notify", &"Apollo").await.unwrap();
+    // Empty invalidation list must not emit a frame.
+    rt.invalidate_many(std::iter::empty::<&str>());
+    // Special characters (quotes/newlines) in event names must stay valid single-line JSON.
+    rt.publish("quote\"line\nbreak", &json!({ "ok": true }));
     rt.invalidate_many(["items.list", "items.stats"]);
 
     let stream = read_sse_until(&mut body, Duration::from_secs(2), |s| {
@@ -123,34 +165,43 @@ async fn sse_stream_invalidate_publish_and_no_gzip() {
         "{stream}"
     );
     assert!(
+        stream.contains(
+            "event: event\ndata: {\"name\":\"quote\\\"line\\nbreak\",\"data\":{\"ok\":true}}"
+        ),
+        "{stream}"
+    );
+    assert!(
         stream.contains("event: invalidate\ndata: {\"keys\":[\"items.list\",\"items.stats\"]}"),
         "{stream}"
     );
+    assert!(!stream.contains("{\"keys\":[]}"), "{stream}");
 
-    // Graceful shutdown closes the SSE stream cleanly and decrements subscribers.
+    // Graceful shutdown closes the SSE stream cleanly (EOF, not timeout) and decrements subscribers.
     shutdown.cancel();
-    let rest = read_sse_until(&mut body, Duration::from_secs(2), |_| false).await;
+    let rest = assert_sse_eof(&mut body, Duration::from_secs(2)).await;
     assert!(
         rest.is_empty(),
         "expected clean EOF on shutdown, got {rest}"
     );
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    assert_eq!(rt.subscribers(), 0);
+    wait_for_subscribers(&rt, 0, Duration::from_secs(1)).await;
 }
 
 #[tokio::test]
 async fn sse_requires_auth_by_default_and_isolates_users_and_orgs() {
     let db = db(&NONE).await;
     let rt = Realtime::new();
+    // Register `.realtime()` before `.auth()` to verify builder order doesn't bypass auth.
     let app = App::new()
-        .auth(Auth::new().organizations())
-        .realtime(rt.clone());
+        .realtime(rt.clone())
+        .auth(Auth::new().organizations());
     let shutdown = CancellationToken::new();
     let router = app.router_with_shutdown((), db.pool(), Duration::from_secs(30), shutdown.clone());
 
-    // Anonymous connection is rejected (fail-closed) when App::auth is enabled.
+    // Anonymous and invalid-cookie connections are rejected (fail-closed) when App::auth is enabled.
     let anon = open_sse(&router, None, None).await;
     assert_eq!(anon.status(), StatusCode::UNAUTHORIZED);
+    let bogus = open_sse(&router, Some("ns_session=bogus-invalid-token"), None).await;
+    assert_eq!(bogus.status(), StatusCode::UNAUTHORIZED);
 
     // Sign up Alice (org A) and Bob (org B) and extract their session cookies.
     let alice_cookie = signup_and_create_org(&router, "alice@example.com", "Org A").await;
@@ -176,7 +227,10 @@ async fn sse_requires_auth_by_default_and_isolates_users_and_orgs() {
 
     // Send user-scoped, org-scoped, and global events.
     rt.publish_user(alice_cookie.user_id, "dm", &json!({ "to": "alice" }));
+    rt.invalidate_user(alice_cookie.user_id, "inbox");
+    rt.invalidate_user_many(alice_cookie.user_id, ["alerts", "unread"]);
     rt.invalidate_org(alice_cookie.org_id, "projects");
+    rt.invalidate_org_many(bob_cookie.org_id, ["billing", "seats"]);
     rt.publish_org(bob_cookie.org_id, "org.ping", &json!({ "org": "B" }));
     rt.publish("global.notice", &json!({ "ok": true }));
 
@@ -191,27 +245,53 @@ async fn sse_requires_auth_by_default_and_isolates_users_and_orgs() {
 
     assert!(alice_events.contains("\"to\":\"alice\""), "{alice_events}");
     assert!(
+        alice_events.contains("{\"keys\":[\"inbox\"]}"),
+        "{alice_events}"
+    );
+    assert!(
+        alice_events.contains("{\"keys\":[\"alerts\",\"unread\"]}"),
+        "{alice_events}"
+    );
+    assert!(
         alice_events.contains("{\"keys\":[\"projects\"]}"),
+        "{alice_events}"
+    );
+    assert!(
+        !alice_events.contains("{\"keys\":[\"billing\",\"seats\"]}"),
         "{alice_events}"
     );
     assert!(!alice_events.contains("\"org\":\"B\""), "{alice_events}");
 
     assert!(!bob_events.contains("\"to\":\"alice\""), "{bob_events}");
     assert!(
+        !bob_events.contains("{\"keys\":[\"inbox\"]}"),
+        "{bob_events}"
+    );
+    assert!(
         !bob_events.contains("{\"keys\":[\"projects\"]}"),
+        "{bob_events}"
+    );
+    assert!(
+        bob_events.contains("{\"keys\":[\"billing\",\"seats\"]}"),
         "{bob_events}"
     );
     assert!(bob_events.contains("\"org\":\"B\""), "{bob_events}");
     assert!(bob_events.contains("global.notice"), "{bob_events}");
 
     shutdown.cancel();
+    wait_for_subscribers(&rt, 0, Duration::from_secs(1)).await;
 }
 
 #[tokio::test]
-async fn sse_allow_anonymous_delivers_only_global_events() {
+async fn sse_allow_anonymous_delivers_only_global_events_and_shares_hub_after_clone() {
     let db = db(&NONE).await;
-    let rt = Realtime::new().allow_anonymous();
-    let app = App::new().auth(Auth::new()).realtime(rt.clone());
+    // Clone before chaining builder methods (as when storing a handle in AppState)
+    // to prove configuration never splits the underlying broadcast hub.
+    let rt = Realtime::new();
+    let job_handle = rt.clone();
+    let app = App::new()
+        .auth(Auth::new())
+        .realtime(rt.allow_anonymous().keepalive(Duration::from_millis(100)));
     let shutdown = CancellationToken::new();
     let router = app.router_with_shutdown((), db.pool(), Duration::from_secs(30), shutdown.clone());
 
@@ -223,9 +303,10 @@ async fn sse_allow_anonymous_delivers_only_global_events() {
     })
     .await;
 
-    rt.publish_user(northstack::uuid::Uuid::now_v7(), "secret", &json!(1));
-    rt.publish_org(northstack::uuid::Uuid::now_v7(), "org_secret", &json!(2));
-    rt.publish("public.tick", &json!(3));
+    // Publish through the pre-builder clone.
+    job_handle.publish_user(northstack::uuid::Uuid::now_v7(), "secret", &json!(1));
+    job_handle.publish_org(northstack::uuid::Uuid::now_v7(), "org_secret", &json!(2));
+    job_handle.publish("public.tick", &json!(3));
 
     let events = read_sse_until(&mut body, Duration::from_secs(2), |s| {
         s.contains("public.tick")
@@ -235,7 +316,15 @@ async fn sse_allow_anonymous_delivers_only_global_events() {
     assert!(!events.contains("org_secret"), "{events}");
     assert!(events.contains("public.tick"), "{events}");
 
+    // Keepalive comment frame arrives within the configured interval.
+    let ka = read_sse_until(&mut body, Duration::from_secs(2), |s| {
+        s.contains(": keepalive")
+    })
+    .await;
+    assert!(ka.contains(": keepalive"), "{ka}");
+
     shutdown.cancel();
+    wait_for_subscribers(&job_handle, 0, Duration::from_secs(1)).await;
 }
 
 #[tokio::test]
@@ -266,6 +355,50 @@ async fn sse_lagged_subscriber_receives_resync() {
     assert!(events.contains("event: resync\ndata: {}"), "{events}");
 
     shutdown.cancel();
+    wait_for_subscribers(&rt, 0, Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn sse_stalled_subscriber_closes_on_shutdown_and_client_disconnect() {
+    let db = db(&NONE).await;
+    let rt = Realtime::new().capacity(16);
+    let app = App::new().realtime(rt.clone());
+    let shutdown = CancellationToken::new();
+    let router = app.router_with_shutdown((), db.pool(), Duration::from_secs(30), shutdown.clone());
+
+    // Client disconnect (dropping body stream) decrements subscriber count cleanly.
+    {
+        let res = open_sse(&router, None, None).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let mut body = res.into_body().into_data_stream();
+        read_sse_until(&mut body, Duration::from_secs(2), |s| {
+            s.contains("event: connected")
+        })
+        .await;
+        assert_eq!(rt.subscribers(), 1);
+    }
+    wait_for_subscribers(&rt, 0, Duration::from_secs(1)).await;
+
+    // Stalled subscriber with a completely full per-client queue must still exit
+    // immediately on shutdown instead of blocking forever in `tx.send().await`.
+    let res = open_sse(&router, None, None).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let mut stalled_body = res.into_body().into_data_stream();
+    read_sse_until(&mut stalled_body, Duration::from_secs(2), |s| {
+        s.contains("event: connected")
+    })
+    .await;
+    assert_eq!(rt.subscribers(), 1);
+
+    for i in 0..150 {
+        rt.publish("flood", &i);
+    }
+    // Give the spawned task a chance to fill the per-client mpsc queue and park on `tx.send()`.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    shutdown.cancel();
+    wait_for_subscribers(&rt, 0, Duration::from_secs(1)).await;
+    let _ = assert_sse_eof(&mut stalled_body, Duration::from_secs(2)).await;
 }
 
 struct SignedUp {

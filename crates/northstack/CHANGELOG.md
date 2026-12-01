@@ -19,10 +19,11 @@ version's section (`python3 scripts/release.py`).
   invalidate_org_many, publish, publish_user, publish_org, subscribers}`, and
   the `useRealtime` hook (`useRealtime(opts?)` for live query invalidation and
   `useRealtime(event, handler, opts?)` for named server events) plus
-  `RealtimeStatus` in `"northstack"` (with automatic TanStack Query
-  invalidation, reconnect resync, and automatic stream reconnect after auth/org
-  session mutations). Also proxies `/events` in `web/vite.config.ts` during
-  `just dev` and enables live multi-tab sync in the example notes app.
+  `RealtimeStatus`, `RealtimeEvent`, and `RealtimeOptions` in `"northstack"`
+  (with automatic TanStack Query invalidation, reconnect resync, and automatic
+  stream reconnect after auth/org session mutations). Also proxies `/events` in
+  `web/vite.config.ts` during `just dev` and enables live multi-tab sync in the
+  example notes app.
 
   **Upgrade:** if you enable `App::realtime` during `just dev`, add
   `"/events": api` to `server.proxy` in `web/vite.config.ts`. Otherwise nothing

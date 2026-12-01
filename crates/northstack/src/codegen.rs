@@ -7,6 +7,7 @@
 //! <dir>/procedures.ts   map of procedure name -> { kind, input, output }
 //! <dir>/client.ts       fetch-based client: call(), RpcClientError
 //! <dir>/react.ts        useQuery()/useMutation() for each procedure (TanStack Query inside)
+//! <dir>/realtime.ts     useRealtime() hook over the shared GET /events SSE stream
 //! <dir>/router.tsx      the folder router: web/app/**/page.tsx -> URLs
 //! <dir>/main.tsx        the entry point loaded by web/index.html
 //! <dir>/api.ts          nested `api` object: api.notes.list, api.notes.create, ...

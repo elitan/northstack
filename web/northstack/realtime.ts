@@ -50,19 +50,22 @@ function openSource(): void {
 
   es.addEventListener("invalidate", (ev) => {
     if (source !== es) return;
+    let parsed: unknown;
     try {
-      const parsed = JSON.parse((ev as MessageEvent<string>).data) as { keys?: unknown };
-      if (!Array.isArray(parsed.keys)) return;
-      for (const key of parsed.keys) {
-        if (typeof key !== "string") continue;
-        if (key === "" || key === "*") {
-          void queryClient.invalidateQueries();
-        } else {
-          void queryClient.invalidateQueries({ queryKey: key.split(".") });
-        }
-      }
+      parsed = JSON.parse((ev as MessageEvent<string>).data);
     } catch {
-      // Ignore malformed frames.
+      return;
+    }
+    if (!parsed || typeof parsed !== "object" || !("keys" in parsed)) return;
+    const keys = (parsed as { keys?: unknown }).keys;
+    if (!Array.isArray(keys)) return;
+    for (const key of keys) {
+      if (typeof key !== "string") continue;
+      if (key === "" || key === "*") {
+        void queryClient.invalidateQueries();
+      } else {
+        void queryClient.invalidateQueries({ queryKey: key.split(".") });
+      }
     }
   });
 
@@ -73,22 +76,35 @@ function openSource(): void {
 
   es.addEventListener("event", (ev) => {
     if (source !== es) return;
+    let parsed: unknown;
     try {
-      const parsed = JSON.parse((ev as MessageEvent<string>).data) as {
-        name?: unknown;
-        data?: unknown;
-      };
-      if (typeof parsed.name !== "string") return;
-      const listeners = eventListeners.get(parsed.name);
-      if (listeners) {
-        for (const fn of listeners) fn(parsed.data);
-      }
-      const wildcards = eventListeners.get("*");
-      if (wildcards) {
-        for (const fn of wildcards) fn({ name: parsed.name, data: parsed.data });
-      }
+      parsed = JSON.parse((ev as MessageEvent<string>).data);
     } catch {
-      // Ignore malformed frames.
+      return;
+    }
+    if (!parsed || typeof parsed !== "object") return;
+    const { name, data } = parsed as { name?: unknown; data?: unknown };
+    if (typeof name !== "string") return;
+    const listeners = eventListeners.get(name);
+    if (listeners) {
+      for (const fn of [...listeners]) {
+        try {
+          fn(data);
+        } catch (err) {
+          console.error(`northstack realtime handler error (${name}):`, err);
+        }
+      }
+    }
+    const wildcards = eventListeners.get("*");
+    if (wildcards) {
+      const payload: RealtimeEvent = { name, data };
+      for (const fn of [...wildcards]) {
+        try {
+          fn(payload);
+        } catch (err) {
+          console.error("northstack realtime handler error (*):", err);
+        }
+      }
     }
   });
 
@@ -97,6 +113,7 @@ function openSource(): void {
     if (es.readyState === EventSource.CLOSED) {
       es.close();
       source = null;
+      openedOnce = false;
       setStatus("idle");
     } else {
       setStatus("reconnecting");
@@ -163,6 +180,12 @@ function onEvent<T = unknown>(name: string, handler: (data: T) => void): () => v
   };
 }
 
+/** Payload passed to `useRealtime("*", handler)` listeners. */
+export type RealtimeEvent<T = unknown> = {
+  name: string;
+  data: T;
+};
+
 export type RealtimeOptions = {
   /** Whether to keep the SSE stream open. Defaults to `true`. */
   enabled?: boolean;
@@ -175,29 +198,38 @@ export type RealtimeOptions = {
  */
 export function useRealtime(options?: RealtimeOptions): RealtimeStatus;
 /**
- * Subscribe to a named server event pushed by `Realtime::publish*` (pass `"*"`
- * for every event as `{ name, data }`) while keeping the shared SSE stream open.
+ * Subscribe to every named server event pushed by `Realtime::publish*` as
+ * `{ name, data }` while keeping the shared SSE stream open.
+ */
+export function useRealtime(
+  event: "*",
+  handler: (event: RealtimeEvent) => void,
+  options?: RealtimeOptions,
+): RealtimeStatus;
+/**
+ * Subscribe to a named server event pushed by `Realtime::publish*` while
+ * keeping the shared SSE stream open.
  */
 export function useRealtime<T = unknown>(
   event: string,
   handler: (data: T) => void,
   options?: RealtimeOptions,
 ): RealtimeStatus;
-export function useRealtime<T = unknown>(
+export function useRealtime(
   eventOrOptions?: string | RealtimeOptions,
-  handler?: (data: T) => void,
+  handler?: (data: never) => void,
   maybeOptions?: RealtimeOptions,
 ): RealtimeStatus {
   const event = typeof eventOrOptions === "string" ? eventOrOptions : undefined;
   const options = typeof eventOrOptions === "string" ? maybeOptions : eventOrOptions;
   const enabled = options?.enabled ?? true;
-  const latest = useRef(handler);
-  latest.current = handler;
+  const latest = useRef<EventListener | undefined>(undefined);
+  latest.current = handler as EventListener | undefined;
 
   useEffect(() => {
     if (!enabled) return;
     const disconnect = connectRealtime();
-    const unsub = event ? onEvent<T>(event, (data) => latest.current?.(data)) : undefined;
+    const unsub = event ? onEvent(event, (data) => latest.current?.(data)) : undefined;
     return () => {
       unsub?.();
       disconnect();

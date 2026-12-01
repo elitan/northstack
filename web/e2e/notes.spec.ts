@@ -61,17 +61,27 @@ test("notes: live SSE updates across two tabs", async ({ browser }) => {
   const tabA = await ctx.newPage();
   const tabB = await ctx.newPage();
   try {
+    const tabBSse = tabB.waitForResponse(
+      (r) => new URL(r.url()).pathname === "/events" && r.status() === 200,
+    );
     await tabA.goto("/");
     await tabB.goto("/");
     await expect(tabA.getByRole("heading", { name: "Notes" })).toBeVisible();
     await expect(tabB.getByRole("heading", { name: "Notes" })).toBeVisible();
+    await tabBSse;
 
     const title = `Realtime ${Date.now()}`;
     await tabA.getByLabel("Title").fill(title);
     await tabA.getByRole("button", { name: "Add note" }).click();
 
     // Tab B updates automatically via SSE without reloading.
-    await expect(tabB.locator("li", { hasText: title })).toBeVisible({ timeout: 5_000 });
+    const rowB = tabB.locator("li", { hasText: title });
+    await expect(rowB).toBeVisible({ timeout: 5_000 });
+
+    // Deleting in Tab A removes the note in Tab B via SSE as well.
+    await tabA.locator("li", { hasText: title }).getByRole("link", { name: title }).click();
+    await tabA.getByRole("button", { name: "Delete" }).click();
+    await expect(rowB).toHaveCount(0, { timeout: 5_000 });
   } finally {
     await ctx.close();
   }

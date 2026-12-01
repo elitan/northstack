@@ -23,8 +23,8 @@
 
 use std::convert::Infallible;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -70,11 +70,9 @@ struct Envelope {
 }
 
 struct Inner {
-    tx: broadcast::Sender<Envelope>,
+    tx: OnceLock<broadcast::Sender<Envelope>>,
     subscribers: AtomicUsize,
-    capacity: usize,
-    allow_anonymous: bool,
-    keepalive: Duration,
+    capacity: AtomicUsize,
 }
 
 /// Cloneable in-process Server-Sent Events broadcaster and configuration for
@@ -85,14 +83,17 @@ struct Inner {
 #[derive(Clone)]
 pub struct Realtime {
     inner: Arc<Inner>,
+    allow_anonymous: bool,
+    keepalive: Duration,
 }
 
 impl std::fmt::Debug for Realtime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Realtime")
             .field("subscribers", &self.subscribers())
-            .field("allow_anonymous", &self.inner.allow_anonymous)
-            .field("keepalive", &self.inner.keepalive)
+            .field("capacity", &self.inner.capacity.load(Ordering::Relaxed))
+            .field("allow_anonymous", &self.allow_anonymous)
+            .field("keepalive", &self.keepalive)
             .finish()
     }
 }
@@ -107,44 +108,47 @@ impl Realtime {
     /// Create a new realtime hub with default settings (256-message buffer,
     /// 15 s keepalive, authentication required when `App::auth` is enabled).
     pub fn new() -> Self {
-        Self::with_config(DEFAULT_CAPACITY, DEFAULT_KEEPALIVE, false)
-    }
-
-    fn with_config(capacity: usize, keepalive: Duration, allow_anonymous: bool) -> Self {
-        let capacity = capacity.max(16);
-        let (tx, _) = broadcast::channel(capacity);
         Self {
             inner: Arc::new(Inner {
-                tx,
+                tx: OnceLock::new(),
                 subscribers: AtomicUsize::new(0),
-                capacity,
-                allow_anonymous,
-                keepalive,
+                capacity: AtomicUsize::new(DEFAULT_CAPACITY),
             }),
+            allow_anonymous: false,
+            keepalive: DEFAULT_KEEPALIVE,
         }
+    }
+
+    fn tx(&self) -> &broadcast::Sender<Envelope> {
+        self.inner.tx.get_or_init(|| {
+            let capacity = self.inner.capacity.load(Ordering::Relaxed).max(16);
+            broadcast::channel(capacity).0
+        })
     }
 
     /// Allow unauthenticated visitors to connect to `GET /events` even when
     /// [`App::auth`](crate::App::auth) is enabled. Anonymous connections only
     /// receive global events (`invalidate` / `publish`), never user- or
     /// org-scoped events.
-    pub fn allow_anonymous(self) -> Self {
-        Self::with_config(self.inner.capacity, self.inner.keepalive, true)
+    pub fn allow_anonymous(mut self) -> Self {
+        self.allow_anonymous = true;
+        self
     }
 
     /// Interval between SSE comment keepalive frames (default 15 s).
-    pub fn keepalive(self, interval: Duration) -> Self {
-        Self::with_config(
-            self.inner.capacity,
-            interval.max(Duration::from_millis(100)),
-            self.inner.allow_anonymous,
-        )
+    pub fn keepalive(mut self, interval: Duration) -> Self {
+        self.keepalive = interval.max(Duration::from_millis(100));
+        self
     }
 
     /// Broadcast channel ring-buffer size before slow clients receive a
-    /// `resync` event (default 256).
+    /// `resync` event (default 256). Must be configured before the first client
+    /// connects.
     pub fn capacity(self, capacity: usize) -> Self {
-        Self::with_config(capacity, self.inner.keepalive, self.inner.allow_anonymous)
+        self.inner
+            .capacity
+            .store(capacity.max(16), Ordering::Relaxed);
+        self
     }
 
     /// Number of currently connected SSE clients.
@@ -222,16 +226,25 @@ impl Realtime {
         if keys.is_empty() {
             return;
         }
-        let _ = self.inner.tx.send(Envelope {
+        let Some(tx) = self.inner.tx.get() else {
+            return;
+        };
+        let _ = tx.send(Envelope {
             scope,
             payload: Payload::Invalidate(keys),
         });
     }
 
     fn send_event<T: Serialize>(&self, scope: Scope, name: String, data: &T) {
+        let Some(tx) = self.inner.tx.get() else {
+            return;
+        };
+        if tx.receiver_count() == 0 {
+            return;
+        }
         match serde_json::to_string(data) {
             Ok(json) => {
-                let _ = self.inner.tx.send(Envelope {
+                let _ = tx.send(Envelope {
                     scope,
                     payload: Payload::Event { name, data: json },
                 });
@@ -269,32 +282,34 @@ async fn events_handler(State(state): State<RouteState>, parts: Parts) -> Respon
     let user_id = parts.extensions.get::<AuthUser>().map(|u| u.id);
     let org_id = parts.extensions.get::<AuthOrg>().map(|o| o.id);
 
-    if state.auth_enabled && !state.realtime.inner.allow_anonymous && user_id.is_none() {
+    if state.auth_enabled && !state.realtime.allow_anonymous && user_id.is_none() {
         return RpcError::unauthorized("not authenticated").into_response();
     }
 
-    let mut rx = state.realtime.inner.tx.subscribe();
+    let mut rx = state.realtime.tx().subscribe();
     let (tx, out_rx) = mpsc::channel::<Result<Event, Infallible>>(CLIENT_QUEUE);
     let inner = state.realtime.inner.clone();
     let shutdown = state.shutdown.clone();
-    let keepalive = inner.keepalive;
+    let keepalive = state.realtime.keepalive;
 
     // Immediately queue the `connected` frame so response headers and open
     // state flush right away (including on reconnects).
     let _ = tx.try_send(Ok(Event::default().event("connected").data("{}")));
 
-    inner.subscribers.fetch_add(1, Ordering::Relaxed);
-    tokio::spawn(async move {
-        struct SubGuard(Arc<Inner>);
-        impl Drop for SubGuard {
-            fn drop(&mut self) {
-                self.0.subscribers.fetch_sub(1, Ordering::Relaxed);
-            }
+    struct SubGuard(Arc<Inner>);
+    impl Drop for SubGuard {
+        fn drop(&mut self) {
+            self.0.subscribers.fetch_sub(1, Ordering::Relaxed);
         }
-        let _guard = SubGuard(inner);
+    }
+    inner.subscribers.fetch_add(1, Ordering::Relaxed);
+    let guard = SubGuard(inner);
+
+    tokio::spawn(async move {
+        let _guard = guard;
 
         loop {
-            tokio::select! {
+            let sse_event = tokio::select! {
                 biased;
                 _ = shutdown.cancelled() => break,
                 _ = tx.closed() => break,
@@ -303,19 +318,23 @@ async fn events_handler(State(state): State<RouteState>, parts: Parts) -> Respon
                         if !matches_scope(&env.scope, user_id, org_id) {
                             continue;
                         }
-                        let event = to_sse_event(env.payload);
-                        if tx.send(Ok(event)).await.is_err() {
-                            break;
-                        }
+                        to_sse_event(env.payload)
                     }
                     Err(broadcast::error::RecvError::Lagged(skipped)) => {
                         tracing::debug!(skipped, "realtime subscriber lagged; sending resync");
-                        let resync = Event::default().event("resync").data("{}");
-                        if tx.send(Ok(resync)).await.is_err() {
-                            break;
-                        }
+                        Event::default().event("resync").data("{}")
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
+                }
+            };
+
+            tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => break,
+                res = tx.send(Ok(sse_event)) => {
+                    if res.is_err() {
+                        break;
+                    }
                 }
             }
         }
@@ -324,8 +343,10 @@ async fn events_handler(State(state): State<RouteState>, parts: Parts) -> Respon
     let sse = Sse::new(MpscStream(out_rx))
         .keep_alive(KeepAlive::new().interval(keepalive).text("keepalive"));
     let mut res = sse.into_response();
-    res.headers_mut()
-        .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    res.headers_mut().insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-transform"),
+    );
     res.headers_mut()
         .insert(X_ACCEL_BUFFERING, HeaderValue::from_static("no"));
     res
@@ -386,5 +407,20 @@ mod tests {
         assert!(!matches_scope(&Scope::Org(o1), Some(u1), None));
         assert!(matches_scope(&Scope::Org(o1), Some(u1), Some(o1)));
         assert!(!matches_scope(&Scope::Org(o1), Some(u1), Some(o2)));
+    }
+
+    #[test]
+    fn builder_chaining_after_clone_shares_hub() {
+        let rt = Realtime::new();
+        let cloned = rt.clone();
+        let configured = rt
+            .allow_anonymous()
+            .keepalive(Duration::from_secs(5))
+            .capacity(32);
+
+        assert!(Arc::ptr_eq(&cloned.inner, &configured.inner));
+        assert_eq!(configured.inner.capacity.load(Ordering::Relaxed), 32);
+        assert!(configured.allow_anonymous);
+        assert_eq!(configured.keepalive, Duration::from_secs(5));
     }
 }

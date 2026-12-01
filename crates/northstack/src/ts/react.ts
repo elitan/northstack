@@ -25,6 +25,7 @@ const SESSION_MUTATIONS = new Set([
   "orgs.create",
   "orgs.setActive",
   "orgs.acceptInvite",
+  "orgs.removeMember",
 ]);
 
 let onSessionChange: (() => void) | null = null;
