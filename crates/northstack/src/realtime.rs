@@ -11,7 +11,7 @@
 //!     `rt.invalidate_user(user.id, "notes")` — connected browsers automatically
 //!     refetch matching TanStack Query caches.
 //!   - `rt.publish("chat.message", &msg)` / `rt.publish_org(...)` /
-//!     `rt.publish_user(...)` — delivered to `useEvent("chat.message", ...)` on
+//!     `rt.publish_user(...)` — delivered to `useRealtime("chat.message", ...)` on
 //!     matching browsers.
 //! - From background jobs, share a cloned [`Realtime`] handle in `AppState`
 //!   (it wraps an `Arc`, so cloning is cheap and isolated per [`App`]).

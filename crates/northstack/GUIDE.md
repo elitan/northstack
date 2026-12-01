@@ -850,7 +850,7 @@ export default function NotePage({ params }: PageProps<{ id: string }>) {
 | `api.ns.proc.call(input)` | Plain async call, outside React (mutations also refetch) |
 | `refresh()` | Refetch everything (e.g. after a change the page didn't make) |
 | `useRealtime({ enabled })` | Keeps the shared `GET /events` SSE stream open (live query invalidation) and returns `"idle" \| "connecting" \| "open" \| "reconnecting"` |
-| `useEvent<T>(name, handler)` | Subscribes to a named server event from `Realtime::publish*` (pass `"*"` for all events); keeps the SSE stream open while mounted |
+| `useRealtime<T>(name, handler)` | Subscribes to a named server event from `Realtime::publish*` (pass `"*"` for all events) while keeping the SSE stream open |
 | `isRpcError(error, "CONFLICT")` | Check an error's code |
 
 To leave a page after a mutation (e.g. after a delete), navigate in

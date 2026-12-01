@@ -117,12 +117,7 @@ function closeSource(): void {
   setStatus("idle");
 }
 
-/**
- * Acquire a reference to the shared SSE connection (`GET /events`).
- * Call the returned cleanup function when done; the connection closes once
- * every caller has released its reference.
- */
-export function connectRealtime(): () => void {
+function connectRealtime(): () => void {
   if (closeTimer !== null) {
     clearTimeout(closeTimer);
     closeTimer = null;
@@ -146,16 +141,7 @@ export function connectRealtime(): () => void {
   };
 }
 
-/** Immediately close the SSE connection regardless of active references. */
-export function disconnectRealtime(): void {
-  closeSource();
-}
-
-/**
- * Re-open the SSE connection if currently active (e.g. after login, logout, or
- * switching the active organization so the server re-reads the session cookie).
- */
-export function reconnectRealtime(): void {
+function reconnectRealtime(): void {
   if (refs === 0 && !source) return;
   closeSource();
   if (refs > 0) openSource();
@@ -163,12 +149,7 @@ export function reconnectRealtime(): void {
 
 setSessionChangeHandler(reconnectRealtime);
 
-/**
- * Subscribe to a named server event pushed by `Realtime::publish*`.
- * Pass `"*"` to receive every event as `{ name, data }`.
- * Returns an unsubscribe function (does not automatically open the stream).
- */
-export function onEvent<T = unknown>(name: string, handler: (data: T) => void): () => void {
+function onEvent<T = unknown>(name: string, handler: (data: T) => void): () => void {
   let set = eventListeners.get(name);
   if (!set) {
     set = new Set();
@@ -182,28 +163,33 @@ export function onEvent<T = unknown>(name: string, handler: (data: T) => void): 
   };
 }
 
-/**
- * Keep the shared SSE connection open while mounted (enabling automatic live
- * query invalidation) and return the live connection status.
- */
-export function useRealtime(options?: { enabled?: boolean }): RealtimeStatus {
-  const enabled = options?.enabled ?? true;
-  useEffect(() => {
-    if (!enabled) return;
-    return connectRealtime();
-  }, [enabled]);
-  return useSyncExternalStore(subscribeStatus, getStatus, () => "idle");
-}
+export type RealtimeOptions = {
+  /** Whether to keep the SSE stream open. Defaults to `true`. */
+  enabled?: boolean;
+};
 
 /**
- * Subscribe to a named server event while mounted (and keep the SSE connection
- * open). Pass `"*"` to receive `{ name, data }` for every event.
+ * Keep the shared SSE connection (`GET /events`) open while mounted so
+ * `Realtime::invalidate*` automatically refetches queries, and return the live
+ * connection status.
  */
-export function useEvent<T = unknown>(
-  name: string,
+export function useRealtime(options?: RealtimeOptions): RealtimeStatus;
+/**
+ * Subscribe to a named server event pushed by `Realtime::publish*` (pass `"*"`
+ * for every event as `{ name, data }`) while keeping the shared SSE stream open.
+ */
+export function useRealtime<T = unknown>(
+  event: string,
   handler: (data: T) => void,
-  options?: { enabled?: boolean },
-): void {
+  options?: RealtimeOptions,
+): RealtimeStatus;
+export function useRealtime<T = unknown>(
+  eventOrOptions?: string | RealtimeOptions,
+  handler?: (data: T) => void,
+  maybeOptions?: RealtimeOptions,
+): RealtimeStatus {
+  const event = typeof eventOrOptions === "string" ? eventOrOptions : undefined;
+  const options = typeof eventOrOptions === "string" ? maybeOptions : eventOrOptions;
   const enabled = options?.enabled ?? true;
   const latest = useRef(handler);
   latest.current = handler;
@@ -211,10 +197,12 @@ export function useEvent<T = unknown>(
   useEffect(() => {
     if (!enabled) return;
     const disconnect = connectRealtime();
-    const unsub = onEvent<T>(name, (data) => latest.current(data));
+    const unsub = event ? onEvent<T>(event, (data) => latest.current?.(data)) : undefined;
     return () => {
-      unsub();
+      unsub?.();
       disconnect();
     };
-  }, [name, enabled]);
+  }, [event, enabled]);
+
+  return useSyncExternalStore(subscribeStatus, getStatus, () => "idle");
 }

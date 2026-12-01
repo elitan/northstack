@@ -11,15 +11,7 @@ export {
   type UploadedFile,
 } from "./client";
 export { isRpcError, refresh } from "./react";
-export {
-  connectRealtime,
-  disconnectRealtime,
-  onEvent,
-  reconnectRealtime,
-  useEvent,
-  useRealtime,
-  type RealtimeStatus,
-} from "./realtime";
+export { useRealtime, type RealtimeStatus } from "./realtime";
 export {
   navigate,
   notFound,
