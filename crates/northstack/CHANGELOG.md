@@ -10,6 +10,8 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+## 0.4.0
+
 - Built-in realtime server push via Server-Sent Events (`App::realtime(Realtime::new())`):
   adds `GET /events` (fail-closed `401` when `App::auth` is enabled unless
   `Realtime::allow_anonymous()` is set, with `X-Accel-Buffering: no`,
