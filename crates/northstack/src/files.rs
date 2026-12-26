@@ -13,7 +13,8 @@
 //!
 //! HTTP routes:
 //! - `POST /files` (raw body + `Content-Type`, optional `?filename=...&public=true`) -> [`FileRecord`]
-//! - `GET /files/{id}` (optional `?download=1`) -> raw bytes with stored `Content-Type`
+//! - `GET /files/{id}` (optional `?download=1`) -> raw bytes with stored `Content-Type`,
+//!   streamed; supports `Range`, `If-Range`, `If-None-Match` and `HEAD`
 //! - `DELETE /files/{id}` -> `{ "deleted": true }`
 //!
 //! When [`App::auth`](crate::App::auth) is enabled, uploads require login and
@@ -23,9 +24,11 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::header::{
-    CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, HeaderName, HeaderValue,
+    ACCEPT_ENCODING, ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH,
+    CONTENT_RANGE, CONTENT_TYPE, ETAG, HeaderName, HeaderValue, IF_NONE_MATCH, IF_RANGE, RANGE,
+    VARY,
 };
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -36,7 +39,7 @@ use uuid::Uuid;
 use crate::auth::{AuthUser, origin_allowed};
 use crate::error::RpcError;
 use crate::orgs::{AuthOrg, OrgRole};
-use crate::storage::Storage;
+use crate::storage::{ByteRange, Opened, Storage};
 
 const DEFAULT_MAX_BYTES: usize = 25 * 1024 * 1024;
 const X_CONTENT_TYPE_OPTIONS: HeaderName = HeaderName::from_static("x-content-type-options");
@@ -276,10 +279,16 @@ struct DownloadQuery {
     download: Option<String>,
 }
 
+/// Response extension that keeps the app's gzip layer away from a response.
+#[derive(Clone, Copy)]
+pub(crate) struct NoGzip;
+
 async fn download_http(
     State(st): State<FilesState>,
+    method: Method,
     Path(id_str): Path<String>,
     Query(q): Query<DownloadQuery>,
+    req_headers: HeaderMap,
     extensions: axum::http::Extensions,
 ) -> Response {
     let Ok(id) = Uuid::parse_str(&id_str) else {
@@ -311,12 +320,6 @@ async fn download_http(
         }
     }
 
-    let obj = match st.config.storage.get(&id.to_string()).await {
-        Ok(Some(o)) => o,
-        Ok(None) => return RpcError::not_found("file not found").into_response(),
-        Err(e) => return RpcError::internal(e).into_response(),
-    };
-
     let mut headers = HeaderMap::new();
     if let Ok(v) = HeaderValue::from_str(&rec.content_type) {
         headers.insert(CONTENT_TYPE, v);
@@ -328,6 +331,28 @@ async fn download_http(
         "private, max-age=31536000, immutable"
     };
     headers.insert(CACHE_CONTROL, HeaderValue::from_static(cache));
+
+    // The bytes behind an ID never change, so the ID is the validator. Text may
+    // go out gzipped, i.e. as different bytes, so there it's a weak one: a weak
+    // ETag can't be used in `If-Range` to glue plain bytes onto a gzipped part.
+    let gzip = is_compressible_mime(&rec.content_type);
+    let tag = format!("\"{id}\"");
+    let etag = if gzip {
+        format!("W/{tag}")
+    } else {
+        tag.clone()
+    };
+    if let Ok(v) = HeaderValue::from_str(&etag) {
+        headers.insert(ETAG, v);
+    }
+    if etag_matches(&req_headers, &tag) {
+        headers.remove(CONTENT_TYPE);
+        if gzip {
+            headers.insert(VARY, ACCEPT_ENCODING.into());
+        }
+        return (StatusCode::NOT_MODIFIED, headers).into_response();
+    }
+    headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
 
     // Never render active scriptable documents (HTML, SVG, JS) inline on the app origin.
     if parse_flag(q.download.as_deref()) || is_unsafe_inline_mime(&rec.content_type) {
@@ -341,7 +366,54 @@ async fn download_http(
             headers.insert(CONTENT_DISPOSITION, v);
         }
     }
-    (StatusCode::OK, headers, obj.bytes).into_response()
+
+    let key = id.to_string();
+    let mut res = if method == Method::HEAD {
+        match st.config.storage.exists(&key).await {
+            Ok(true) => {}
+            Ok(false) => return RpcError::not_found("file not found").into_response(),
+            Err(e) => return RpcError::internal(e).into_response(),
+        }
+        headers.insert(CONTENT_LENGTH, rec.size_bytes.into());
+        (StatusCode::OK, headers).into_response()
+    } else {
+        // `If-Range`: only send a part if the client's other parts are of this file.
+        let range = req_headers
+            .get(RANGE)
+            .filter(|_| {
+                req_headers
+                    .get(IF_RANGE)
+                    .is_none_or(|v| !gzip && v.as_bytes() == tag.as_bytes())
+            })
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_range);
+        let obj = match st.config.storage.open(&key, range).await {
+            Ok(Opened::Found(obj)) => obj,
+            Ok(Opened::NotFound) => return RpcError::not_found("file not found").into_response(),
+            Ok(Opened::RangeNotSatisfiable) => {
+                let size = format!("bytes */{}", rec.size_bytes);
+                return (StatusCode::RANGE_NOT_SATISFIABLE, [(CONTENT_RANGE, size)])
+                    .into_response();
+            }
+            Err(e) => return RpcError::internal(e).into_response(),
+        };
+        if let Some(len) = obj.len {
+            headers.insert(CONTENT_LENGTH, len.into());
+        }
+        let mut status = StatusCode::OK;
+        if let Some((part, total)) = obj.part {
+            let v = format!("bytes {}-{}/{total}", part.start, part.end - 1);
+            if let Ok(v) = HeaderValue::from_str(&v) {
+                headers.insert(CONTENT_RANGE, v);
+            }
+            status = StatusCode::PARTIAL_CONTENT;
+        }
+        (status, headers, obj.body).into_response()
+    };
+    if !gzip {
+        res.extensions_mut().insert(NoGzip);
+    }
+    res
 }
 
 async fn delete_http(
@@ -443,6 +515,51 @@ fn sanitize_content_type(raw: &str) -> String {
     }
 }
 
+/// Whether `If-None-Match` lists this file's ETag (weak or strong) or `*`.
+fn etag_matches(headers: &HeaderMap, tag: &str) -> bool {
+    headers
+        .get_all(IF_NONE_MATCH)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .any(|v| v == "*" || v.strip_prefix("W/").unwrap_or(v) == tag)
+}
+
+/// A `Range` header with a single range. Anything else (several ranges, another
+/// unit, bad syntax) is `None`: a server may ignore those and send it all.
+fn parse_range(raw: &str) -> Option<ByteRange> {
+    let (unit, range) = raw.split_once('=')?;
+    if !unit.trim().eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (first, last) = range.trim().split_once('-')?;
+    if !(first.bytes().chain(last.bytes())).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // Only too many digits can still fail to parse.
+    let number = |s: &str| s.parse::<u64>().unwrap_or(u64::MAX);
+    match (first, last) {
+        ("", "") => None,
+        ("", n) => Some(ByteRange::Last(number(n))),
+        (a, "") => Some(ByteRange::From(number(a))),
+        (a, b) => {
+            let (a, b) = (number(a), number(b));
+            (a <= b).then_some(ByteRange::Between(a, b))
+        }
+    }
+}
+
+/// Text formats: gzip makes them several times smaller. Everything else people
+/// upload (PDF, images, video, zip, Office files) is compressed already, so gzip
+/// would only burn CPU, and drop `Content-Length` and `Range` support.
+fn is_compressible_mime(ct: &str) -> bool {
+    ct.starts_with("text/")
+        || ["json", "xml", "javascript", "yaml", "csv", "sql"]
+            .iter()
+            .any(|t| ct.ends_with(t))
+}
+
 fn is_unsafe_inline_mime(ct: &str) -> bool {
     matches!(
         ct,
@@ -475,5 +592,47 @@ mod tests {
         assert!(is_unsafe_inline_mime("text/html"));
         assert!(is_unsafe_inline_mime("image/svg+xml"));
         assert!(!is_unsafe_inline_mime("image/png"));
+    }
+
+    #[test]
+    fn parses_single_ranges_and_ignores_the_rest() {
+        use ByteRange::*;
+        for (raw, want) in [
+            ("bytes=0-1", Some(Between(0, 1))),
+            ("Bytes= 5- ", Some(From(5))),
+            ("bytes=-10", Some(Last(10))),
+            ("bytes=0-99999999999999999999", Some(Between(0, u64::MAX))),
+            ("bytes=2-1", None),
+            ("bytes=-", None),
+            ("bytes=0-1,4-5", None),
+            ("bytes=+1-2", None),
+            ("bytes=a-b", None),
+            ("items=0-1", None),
+            ("bytes", None),
+        ] {
+            assert_eq!(parse_range(raw), want, "{raw}");
+        }
+    }
+
+    #[test]
+    fn only_text_formats_are_compressible() {
+        for ct in [
+            "text/csv",
+            "application/json",
+            "image/svg+xml",
+            "application/ld+json",
+        ] {
+            assert!(is_compressible_mime(ct), "{ct}");
+        }
+        for ct in [
+            "application/pdf",
+            "application/zip",
+            "video/mp4",
+            "image/png",
+            "application/octet-stream",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ] {
+            assert!(!is_compressible_mime(ct), "{ct}");
+        }
     }
 }

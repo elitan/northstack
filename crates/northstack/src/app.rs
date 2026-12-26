@@ -348,7 +348,16 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
             ))
             .layer(
                 tower_http::compression::CompressionLayer::new().compress_when(
-                    DefaultPredicate::new().and(NotForContentType::const_new("text/event-stream")),
+                    DefaultPredicate::new()
+                        .and(NotForContentType::const_new("text/event-stream"))
+                        .and(
+                            |_: StatusCode,
+                             _: axum::http::Version,
+                             _: &axum::http::HeaderMap,
+                             extensions: &axum::http::Extensions| {
+                                extensions.get::<crate::files::NoGzip>().is_none()
+                            },
+                        ),
                 ),
             )
             .layer(PropagateRequestIdLayer::new(request_id.clone()))

@@ -10,6 +10,20 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- `GET /files/{id}` streams from local disk and S3 instead of reading the whole
+  file into memory first, so the download starts at once and memory no longer
+  grows with the file size. It answers `Range` requests (`206`/`416`,
+  `If-Range`), so seeking in a video or resuming a download only sends the part
+  that's needed, sends an `ETag` (`If-None-Match` gets a `304`), and `HEAD`
+  no longer reads the file. Only text formats (`text/*`, JSON, XML, CSV, ...)
+  are gzipped now; PDFs, videos, archives and unknown types are sent as they are,
+  with their `Content-Length`. If the storage connection breaks midway, the
+  download now fails after it started (the client sees an incomplete response)
+  instead of answering `500`. Access rules, `Content-Disposition` and
+  `Cache-Control` are unchanged.
+
+  **Upgrade:** nothing to do.
+
 ## 0.4.0
 
 - Built-in realtime server push via Server-Sent Events (`App::realtime(Realtime::new())`):

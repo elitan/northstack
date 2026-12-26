@@ -8,6 +8,7 @@ mod auth;
 mod backup;
 mod codegen;
 mod db;
+mod downloads;
 mod files;
 mod jobs;
 mod mail;
