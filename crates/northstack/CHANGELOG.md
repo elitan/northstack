@@ -10,6 +10,13 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Claiming background jobs no longer slows down as the queue grows. Each claim
+  used to read and sort every ready job while holding the database's write
+  lock, so a large backlog drained slowly and delayed the app's own writes. It
+  now reads only the few jobs it takes. Jobs still start in `run_at` order.
+
+  **Upgrade:** nothing to do.
+
 - The embedded frontend is gzipped once per file instead of on every request,
   and served from the binary without copying. Responses now have a
   `Content-Length`, and an `ETag`, so `index.html` and other files outside
