@@ -11,7 +11,7 @@
 //!
 //! Configuration is read from the environment, see [`Config`].
 
-use std::future::Future;
+use std::future::{Future, IntoFuture};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -120,7 +120,7 @@ pub struct Config {
     #[arg(long, env = "REQUEST_TIMEOUT_SECS", default_value_t = 30)]
     pub request_timeout_secs: u64,
     /// On SIGTERM/SIGINT, how long requests in flight may take to finish
-    /// before their connections are closed, in seconds. Shorter than
+    /// before the process exits without them, in seconds. Shorter than
     /// `request_timeout_secs` on purpose: Docker kills the process 10 s after
     /// SIGTERM, and closing the database (up to 3 s) must fit in too.
     #[arg(long, env = "SHUTDOWN_TIMEOUT_SECS", default_value_t = 5)]
@@ -398,10 +398,17 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
         crate::telemetry::init();
         let config = Config::try_parse_from(["app"])
             .map_err(|e| anyhow::anyhow!("invalid configuration: {e}"))?;
-        self.run_mode(mode, config, make_state).await
+        self.run_mode(mode, config, DB_CLOSE_TIMEOUT, make_state)
+            .await
     }
 
-    async fn run_mode<F, Fut>(self, mode: Mode, config: Config, make_state: F) -> anyhow::Result<()>
+    async fn run_mode<F, Fut>(
+        self,
+        mode: Mode,
+        config: Config,
+        db_close_timeout: Duration,
+        make_state: F,
+    ) -> anyhow::Result<()>
     where
         F: FnOnce(SqlitePool, Config) -> Fut,
         Fut: Future<Output = anyhow::Result<S>>,
@@ -449,13 +456,15 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
                 .parse()
                 .map_err(|e| anyhow::anyhow!("invalid HOST {:?}: {e}", config.host))?;
             let addr = SocketAddr::new(ip, config.port);
-            Some((addr, tokio::net::TcpListener::bind(addr).await?))
+            let listener = tokio::net::TcpListener::bind(addr).await?;
+            // The real port, also with PORT=0.
+            Some((listener.local_addr()?, listener))
         } else {
             None
         };
 
         let shutdown = CancellationToken::new();
-        tokio::spawn(wait_for_signal(shutdown.clone()));
+        cancel_on_signal(shutdown.clone())?;
 
         let mut tasks = tokio::task::JoinSet::new();
         if run_workers_ {
@@ -482,54 +491,77 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
                 shutdown.clone(),
             );
             tracing::info!(%addr, procedures = self.rpc.names().len(), "http listening");
-            tasks.spawn(crate::serve::serve(
-                listener,
-                router,
-                shutdown.clone(),
-                Duration::from_secs(config.shutdown_timeout_secs),
-            ));
+            let token = shutdown.clone();
+            let drain = Duration::from_secs(config.shutdown_timeout_secs);
+            tasks.spawn(async move {
+                let serve = axum::serve(listener, router)
+                    .with_graceful_shutdown(token.clone().cancelled_owned())
+                    .into_future();
+                // axum waits for every connection, however long that takes: a
+                // client that stopped reading would keep the process alive.
+                let deadline = async {
+                    token.cancelled().await;
+                    tokio::time::sleep(drain).await;
+                };
+                tokio::select! {
+                    res = serve => {
+                        if let Err(e) = res {
+                            tracing::error!(error = %e, "http server error");
+                        }
+                    }
+                    _ = deadline => {
+                        tracing::warn!("shutdown deadline passed with requests unfinished");
+                    }
+                }
+            });
         }
 
         while tasks.join_next().await.is_some() {}
-        match tokio::time::timeout(DB_CLOSE_TIMEOUT, pool.close()).await {
+        match tokio::time::timeout(db_close_timeout, pool.close()).await {
             Ok(()) => tracing::info!("shut down cleanly"),
-            // Safe: SQLite recovers from its write-ahead log on the next open.
+            // Safe: SQLite drops what wasn't committed on the next open.
             Err(_) => tracing::warn!("shut down with database connections still in use"),
         }
         Ok(())
     }
 }
 
-async fn wait_for_signal(token: CancellationToken) {
-    let ctrl_c = tokio::signal::ctrl_c();
+/// Cancel `token` on SIGTERM or Ctrl-C. SIGTERM is handled from the moment
+/// this returns; before, it kills the process.
+fn cancel_on_signal(token: CancellationToken) -> std::io::Result<()> {
     #[cfg(unix)]
-    {
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("install SIGTERM handler");
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    tokio::spawn(async move {
+        let ctrl_c = tokio::signal::ctrl_c();
+        #[cfg(unix)]
         tokio::select! {
             _ = ctrl_c => {}
             _ = term.recv() => {}
         }
-    }
-    #[cfg(not(unix))]
-    let _ = ctrl_c.await;
-    tracing::info!("shutdown signal received");
-    token.cancel();
+        #[cfg(not(unix))]
+        let _ = ctrl_c.await;
+        tracing::info!("shutdown signal received");
+        token.cancel();
+    });
+    Ok(())
 }
 
 /// Shutdown, tested on a real process that gets a real SIGTERM: this test
 /// binary starts itself again as a small app ([`tests::app_process`]).
+///
+/// The tests follow the app's log instead of the clock, so a slow machine only
+/// makes them slower. A limit that must not be reached is [`NEVER`].
 #[cfg(all(test, unix))]
 mod tests {
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpStream;
     use std::path::PathBuf;
     use std::process::{Child, Command, Stdio};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
+    use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+    use std::time::Duration;
 
     use axum::extract::State;
-    use axum::routing::get;
+    use axum::routing::{get, post};
     use clap::Parser;
     use serde::{Deserialize, Serialize};
     use sqlx::SqlitePool;
@@ -537,13 +569,18 @@ mod tests {
     use super::{App, Config, Mode};
     use crate::jobs::{Job, Jobs};
 
-    /// Requests that reached their handler.
-    static HANDLING: AtomicUsize = AtomicUsize::new(0);
+    /// A shutdown limit (in seconds) far beyond [`HANG`].
+    const NEVER: u64 = 3600;
+    /// When to give up on a process that hangs. Not a speed limit.
+    const HANG: Duration = Duration::from_secs(120);
 
+    /// Runs until the file exists.
     #[derive(Serialize, Deserialize)]
-    struct SleepJob;
-    impl Job for SleepJob {
-        const KIND: &'static str = "test.sleep";
+    struct WaitForFile {
+        path: PathBuf,
+    }
+    impl Job for WaitForFile {
+        const KIND: &'static str = "test.wait_for_file";
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -555,19 +592,17 @@ mod tests {
             Ok("worker") => Mode::Worker,
             _ => return,
         };
+        crate::telemetry::init();
+        let db_close_secs = std::env::var("SHUTDOWN_TEST_DB_CLOSE_SECS").unwrap();
         let routes = axum::Router::new()
-            .route(
-                "/handling",
-                get(|| async { HANDLING.load(Ordering::SeqCst).to_string() }),
-            )
             // Far more than the socket buffers hold.
             .route("/large", get(|| async { vec![b'x'; 64 << 20] }))
+            // Answers once it has the whole body.
             .route(
-                "/slow",
-                get(|| async {
-                    HANDLING.fetch_add(1, Ordering::SeqCst);
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                    "finished"
+                "/echo",
+                post(|body: axum::body::Body| async {
+                    tracing::info!("test: handling");
+                    axum::body::to_bytes(body, usize::MAX).await.unwrap()
                 }),
             )
             // Never answers, with a transaction open.
@@ -579,107 +614,140 @@ mod tests {
                         .execute(&mut *tx)
                         .await
                         .unwrap();
-                    HANDLING.fetch_add(1, Ordering::SeqCst);
+                    tracing::info!("test: handling");
                     std::future::pending::<()>().await;
                     tx.commit().await.unwrap();
                 }),
-            )
-            // Leaves a task behind that never returns its connection.
-            .route(
-                "/leak",
-                get(|State(pool): State<SqlitePool>| async move {
-                    let conn = pool.acquire().await.unwrap();
-                    tokio::spawn(async move {
-                        std::future::pending::<()>().await;
-                        drop(conn);
-                    });
-                }),
             );
-        let jobs = Jobs::new().register(|_: SqlitePool, _: SleepJob| async {
-            tokio::time::sleep(Duration::from_secs(3)).await;
+        let jobs = Jobs::new().register(|_: SqlitePool, job: WaitForFile| async move {
+            tracing::info!("test: job running");
+            while !job.path.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
             Ok(())
         });
         App::new()
             .routes(routes)
             .jobs(jobs)
-            .run_mode(mode, Config::parse_from(["app"]), |pool, _| async {
-                Ok(pool)
-            })
+            .run_mode(
+                mode,
+                Config::parse_from(["app"]),
+                Duration::from_secs(db_close_secs.parse().unwrap()),
+                |pool, _| async { Ok(pool) },
+            )
             .await
             .unwrap();
     }
 
     struct Process {
         child: Child,
-        port: u16,
+        /// The app's output, line by line; closed when it exits.
+        output: Receiver<String>,
+        seen: Vec<String>,
+        /// `127.0.0.1:port`; empty for a worker.
+        addr: String,
         db: PathBuf,
     }
 
     impl Process {
-        fn start(mode: &str, shutdown_timeout_secs: u64) -> Self {
-            let port = std::net::TcpListener::bind("127.0.0.1:0")
-                .and_then(|l| l.local_addr())
-                .unwrap()
-                .port();
+        /// Start the app with these limits on requests and closing the database.
+        fn start(mode: &str, shutdown_secs: u64, db_close_secs: u64) -> Self {
             let db = std::env::temp_dir().join(format!("northstack-{}.db", uuid::Uuid::now_v7()));
-            let child = Command::new(std::env::current_exe().unwrap())
+            let mut child = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "app::tests::app_process", "--ignored"])
                 .env("SHUTDOWN_TEST_MODE", mode)
-                .env("SHUTDOWN_TIMEOUT_SECS", shutdown_timeout_secs.to_string())
+                .env("SHUTDOWN_TEST_DB_CLOSE_SECS", db_close_secs.to_string())
+                .env("SHUTDOWN_TIMEOUT_SECS", shutdown_secs.to_string())
+                .env("REQUEST_TIMEOUT_SECS", NEVER.to_string())
                 .env("DATABASE_URL", format!("sqlite:{}", db.display()))
                 .env("HOST", "127.0.0.1")
-                .env("PORT", port.to_string())
-                .stdout(Stdio::null())
+                // The app picks a free port and logs it. Picking one here and
+                // passing it on is a race with the other tests.
+                .env("PORT", "0")
+                .env("RUST_LOG", "info")
+                .env("LOG_FORMAT", "json")
+                .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
-            let app = Self { child, port, db };
-            if mode != "worker" {
-                wait_until("the app listens", || {
-                    TcpStream::connect(("127.0.0.1", port)).is_ok()
-                });
+            let stdout = BufReader::new(child.stdout.take().unwrap());
+            let (tx, output) = channel();
+            std::thread::spawn(move || {
+                for line in stdout.lines().map_while(Result::ok) {
+                    let _ = tx.send(line);
+                }
+            });
+            let mut app = Self {
+                child,
+                output,
+                seen: Vec::new(),
+                addr: String::new(),
+                db,
+            };
+            if mode == "worker" {
+                app.wait_for("workers started");
+            } else {
+                let line = app.wait_for("http listening");
+                let log: serde_json::Value = serde_json::from_str(&line).unwrap();
+                app.addr = log["addr"].as_str().unwrap().to_string();
             }
             app
         }
 
+        /// The next line, or `None` once the app has exited.
+        fn next_line(&mut self) -> Option<String> {
+            match self.output.recv_timeout(HANG) {
+                Ok(line) => {
+                    self.seen.push(line.clone());
+                    Some(line)
+                }
+                Err(RecvTimeoutError::Disconnected) => None,
+                Err(RecvTimeoutError::Timeout) => {
+                    panic!("the app hangs; its output:\n{}", self.seen.join("\n"))
+                }
+            }
+        }
+
+        /// Wait until the app logs `text`; returns the line.
+        fn wait_for(&mut self, text: &str) -> String {
+            while let Some(line) = self.next_line() {
+                if line.contains(text) {
+                    return line;
+                }
+            }
+            panic!(
+                "the app exited before {text:?}; its output:\n{}",
+                self.seen.join("\n")
+            );
+        }
+
         /// Open a connection and send `data`.
         fn send(&self, data: &str) -> TcpStream {
-            let mut conn = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+            let mut conn = TcpStream::connect(&self.addr).unwrap();
             conn.write_all(data.as_bytes()).unwrap();
             conn
         }
 
+        /// Request `path` and wait for the start of the response.
         fn get(&self, path: &str) -> TcpStream {
-            self.send(&format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+            let mut conn = self.send(&format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n"));
+            assert!(conn.read(&mut [0; 1024]).unwrap() > 0);
+            conn
         }
 
-        fn wait_until_handling(&self) {
-            wait_until("a request is being handled", || {
-                let mut res = String::new();
-                self.send("GET /handling HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-                    .read_to_string(&mut res)
-                    .unwrap();
-                res.ends_with("\r\n\r\n1")
-            });
-        }
-
-        /// Send SIGTERM and return how long the process took to exit.
-        fn stop(&mut self) -> Duration {
-            let started = Instant::now();
+        /// Send SIGTERM and wait until the app has received it.
+        fn terminate(&mut self) {
             let pid = self.child.id().to_string();
-            assert!(
-                Command::new("kill")
-                    .args(["-TERM", &pid])
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-            let mut status = None;
-            wait_until("the app exits after SIGTERM", || {
-                status = self.child.try_wait().unwrap();
-                status.is_some()
-            });
-            assert!(status.unwrap().success());
-            started.elapsed()
+            let kill = Command::new("kill").args(["-TERM", &pid]).status();
+            assert!(kill.unwrap().success());
+            self.wait_for("shutdown signal received");
+        }
+
+        /// Wait for the app to exit by itself; returns everything it logged.
+        fn wait_for_exit(&mut self) -> String {
+            while self.next_line().is_some() {}
+            let output = self.seen.join("\n");
+            assert!(self.child.wait().unwrap().success(), "{output}");
+            output
         }
 
         /// SQLite removes the write-ahead log when the last connection closes.
@@ -704,105 +772,106 @@ mod tests {
         }
     }
 
-    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-        let started = Instant::now();
-        while !done() {
-            assert!(
-                started.elapsed() < Duration::from_secs(20),
-                "timed out waiting until {what}"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    // The limits below are loose (a busy machine is slow) but always far from
-    // the deadline or delay they rule out.
+    const DEADLINE_PASSED: &str = "shutdown deadline passed";
 
     #[test]
-    fn shutdown_is_immediate_without_requests_in_flight() {
-        let mut app = Process::start("all", 15);
-        let mut idle = app.get("/healthz");
-        assert!(idle.read(&mut [0; 1024]).unwrap() > 0);
+    fn shutdown_does_not_wait_for_idle_connections() {
+        let mut app = Process::start("all", NEVER, NEVER);
         let _silent = app.send("");
+        let _idle = app.get("/healthz");
+        app.terminate();
+        let output = app.wait_for_exit();
+        assert!(!output.contains(DEADLINE_PASSED), "{output}");
+        assert!(app.closed_cleanly());
+    }
+
+    #[test]
+    fn shutdown_deadline_ends_the_wait_for_a_client_that_stopped_reading() {
+        let mut app = Process::start("serve", 1, NEVER);
+        let _stalled = app.get("/large");
+        app.terminate();
+        let output = app.wait_for_exit();
+        assert!(output.contains(DEADLINE_PASSED), "{output}");
+        assert!(app.closed_cleanly());
+    }
+
+    #[test]
+    fn shutdown_deadline_ends_the_wait_for_half_sent_headers() {
+        let mut app = Process::start("serve", 1, NEVER);
         let _half_sent = app.send("GET /healthz HTTP/1.1\r\nHost: loc");
-        std::thread::sleep(Duration::from_millis(200));
-        let took = app.stop();
-        assert!(took < Duration::from_secs(8), "took {took:?}");
+        // Accepted after it, so the app has the half-sent one too.
+        let _idle = app.get("/healthz");
+        app.terminate();
+        app.wait_for_exit();
         assert!(app.closed_cleanly());
     }
 
-    #[test]
-    fn shutdown_deadline_cuts_off_a_client_that_stopped_reading() {
-        let mut app = Process::start("serve", 1);
-        let mut stalled = app.get("/large");
-        assert!(stalled.read(&mut [0; 1024]).unwrap() > 0);
-        let took = app.stop();
-        assert!(took >= Duration::from_secs(1), "took {took:?}");
-        assert!(app.closed_cleanly());
-    }
-
+    /// The handler still has a database connection when the pool closes.
     #[tokio::test]
-    async fn shutdown_deadline_rolls_back_a_transaction_in_flight() {
-        let mut app = Process::start("serve", 1);
-        let _conn = app.get("/transaction");
-        app.wait_until_handling();
-        app.stop();
-        assert!(app.closed_cleanly());
-        let tables: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM sqlite_master WHERE name = 'cut_off'")
-                .fetch_one(&app.db().await)
-                .await
-                .unwrap();
+    async fn shutdown_rolls_back_a_transaction_that_never_ends() {
+        let mut app = Process::start("serve", 1, 1);
+        let _conn = app.send("GET /transaction HTTP/1.1\r\nHost: x\r\n\r\n");
+        app.wait_for("test: handling");
+        app.terminate();
+        let output = app.wait_for_exit();
+        assert!(output.contains("connections still in use"), "{output}");
+
+        let db = app.db().await;
+        let tables = "SELECT count(*) FROM sqlite_master WHERE name = 'cut_off'";
+        let tables: i64 = sqlx::query_scalar(tables).fetch_one(&db).await.unwrap();
         assert_eq!(tables, 0);
+        let check: String = sqlx::query_scalar("PRAGMA integrity_check")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(check, "ok");
     }
 
     #[test]
-    fn shutdown_waits_for_a_request_shorter_than_the_deadline() {
-        let mut app = Process::start("serve", 15);
-        let mut conn = app.get("/slow");
-        app.wait_until_handling();
-        let took = app.stop();
+    fn shutdown_waits_for_a_request_in_flight() {
+        let mut app = Process::start("serve", NEVER, NEVER);
+        let mut conn = app.send("POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 8\r\n\r\nfini");
+        app.wait_for("test: handling");
+        app.terminate();
+        // Only now can the handler finish.
+        conn.write_all(b"shed").unwrap();
         let mut res = String::new();
         conn.read_to_string(&mut res).unwrap();
-        assert!(
-            res.starts_with("HTTP/1.1 200") && res.ends_with("finished"),
-            "{res}"
-        );
-        assert!(took < Duration::from_secs(10), "took {took:?}");
-    }
-
-    #[test]
-    fn shutdown_does_not_wait_forever_for_a_database_connection() {
-        let mut app = Process::start("serve", 15);
-        assert!(app.get("/leak").read(&mut [0; 1024]).unwrap() > 0);
-        app.stop();
+        assert!(res.starts_with("HTTP/1.1 200"), "{res}");
+        assert!(res.ends_with("finished"), "{res}");
+        app.wait_for_exit();
     }
 
     /// The deadline is for requests; jobs keep their own, longer one.
     #[tokio::test]
     async fn shutdown_deadline_does_not_cut_off_jobs() {
         for mode in ["all", "worker"] {
-            let mut app = Process::start(mode, 0);
-            wait_until("the database exists", || app.db.exists());
-            let pool = app.db().await;
-            let started = Instant::now();
-            // The app may still be running its migrations.
-            while crate::jobs::enqueue(&pool, &SleepJob).await.is_err() {
-                assert!(started.elapsed() < Duration::from_secs(20));
-                tokio::time::sleep(Duration::from_millis(50)).await;
+            let mut app = Process::start(mode, 0, NEVER);
+            let finish = app.db.with_extension("finish");
+            let db = app.db().await;
+            crate::jobs::enqueue(
+                &db,
+                &WaitForFile {
+                    path: finish.clone(),
+                },
+            )
+            .await
+            .unwrap();
+            app.wait_for("test: job running");
+            let stalled = (mode == "all").then(|| app.get("/large"));
+            app.terminate();
+            if stalled.is_some() {
+                app.wait_for(DEADLINE_PASSED);
             }
-            let status = || {
-                sqlx::query_scalar::<_, String>(
-                    "SELECT status FROM northstack_jobs WHERE kind = 'test.sleep'",
-                )
-                .fetch_one(&pool)
-            };
-            while status().await.unwrap() != "running" {
-                assert!(started.elapsed() < Duration::from_secs(20));
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            app.stop();
-            assert_eq!(status().await.unwrap(), "done", "{mode}");
+            // Only now can the job finish.
+            std::fs::write(&finish, "").unwrap();
+            app.wait_for_exit();
+            std::fs::remove_file(&finish).unwrap();
+            let status: String = sqlx::query_scalar("SELECT status FROM northstack_jobs")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+            assert_eq!(status, "done", "{mode}");
         }
     }
 }

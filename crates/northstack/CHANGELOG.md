@@ -11,12 +11,12 @@ version's section (`python3 scripts/release.py`).
 ## Unreleased
 
 - Shutdown has a deadline. After SIGTERM/SIGINT, requests in flight get
-  `SHUTDOWN_TIMEOUT_SECS` (new, default `5`) to finish; then their connections
-  are closed and open transactions rolled back. Before, one client that stopped
-  reading a response or an `/events` stream, or that sent half its headers,
-  kept the process alive until the platform killed it: downtime on every
-  deploy. Closing the database now takes at most 3 s, so the app exits within
-  Docker's 10 s. Running jobs still get 30 s.
+  `SHUTDOWN_TIMEOUT_SECS` (new, default `5`) to finish; then the app closes the
+  database (at most 3 s) and exits without them. Before, one client that
+  stopped reading a response or an `/events` stream, or that sent half its
+  headers, kept the process alive until the platform killed it: downtime on
+  every deploy. Running jobs still get 30 s. With `PORT=0` the "http listening"
+  log line now shows the real port.
 
   **Upgrade:** nothing to do, unless requests that take longer than 5 s must
   survive a deploy: then set `SHUTDOWN_TIMEOUT_SECS` higher, and your
