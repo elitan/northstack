@@ -68,6 +68,16 @@ version's section (`python3 scripts/release.py`).
 
   **Upgrade:** nothing to do.
 
+- Live updates (`useRealtime`) keep the page updating however fast changes
+  arrive. Each `invalidate` used to cancel the refetch in flight and start a
+  new one, so when changes came faster than the round trip, no refetch ever
+  finished. Now, per query, a change is fetched at once, changes that arrive
+  close together share a refetch (at most one starts every 250 ms), and a
+  refetch in flight isn't cancelled for a new change (unless it hangs for 10 s)
+  but followed by one more, so the page ends with the final data.
+
+  **Upgrade:** nothing to do.
+
 ## 0.4.0
 
 - Built-in realtime server push via Server-Sent Events (`App::realtime(Realtime::new())`):
