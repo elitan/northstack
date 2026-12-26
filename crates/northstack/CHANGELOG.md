@@ -10,6 +10,15 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- The default mailer (no `App::mailer`) keeps its HTTP connections between
+  mails instead of opening one per mail, so a run of mails goes out faster
+  (1.7x to 2.8x the mails per second for a provider 50 ms away). It still reads
+  `RESEND_API_KEY`, `MAIL_WEBHOOK_URL`, `MAIL_WEBHOOK_SECRET` and `MAIL_FROM`
+  for every mail. If the provider closes a connection without answering, the
+  mail is sent again on a new one at once, before the job counts as failed.
+
+  **Upgrade:** nothing to do.
+
 ## 0.4.0
 
 - Built-in realtime server push via Server-Sent Events (`App::realtime(Realtime::new())`):
