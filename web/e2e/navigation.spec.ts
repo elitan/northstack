@@ -1,0 +1,111 @@
+// Moving between pages in the example app (deleted by `just remove-example`).
+import { expect, test, type Page } from "@playwright/test";
+
+const loading = (page: Page) => page.getByText("Loading…", { exact: true });
+const about = (page: Page) => page.getByRole("heading", { name: "About" });
+const notes = (page: Page) => page.getByRole("heading", { name: "Notes" });
+
+/** Open the notes list, then stop the page's clock: timers only run in `clock.runFor`. */
+async function openWithStoppedClock(page: Page) {
+  await page.clock.install();
+  await page.goto("/");
+  await expect(notes(page)).toBeVisible();
+  await page.clock.pauseAt(new Date(Date.now() + 60_000));
+}
+
+test("a page that loads fast replaces the old one without loading.tsx", async ({ page }) => {
+  await openWithStoppedClock(page);
+  await page.evaluate(() => {
+    const seen = () => document.body.innerText.includes("Loading…") && (document.title = "saw loading.tsx");
+    new MutationObserver(seen).observe(document.body, { childList: true, subtree: true });
+  });
+  // No timer runs, so this only passes if nothing holds the finished page back.
+  await page.getByRole("link", { name: "About", exact: true }).click();
+  await expect(about(page)).toBeVisible();
+  await expect(page).toHaveTitle(/^About/);
+});
+
+test("a slow page shows loading.tsx after 100 ms and can be left again", async ({ page }) => {
+  let release = () => {};
+  const released = new Promise<void>((resolve) => (release = resolve));
+  await openWithStoppedClock(page);
+  await page.route(/\/assets\/page-/, async (route) => {
+    await released;
+    await route.continue();
+  });
+
+  // The URL changes at once; the old page stays for the first 100 ms.
+  await page.getByRole("link", { name: "About", exact: true }).click();
+  await expect(page).toHaveURL(/\/about$/);
+  await page.clock.runFor(90);
+  await expect(notes(page)).toBeVisible();
+  await expect(loading(page)).toHaveCount(0);
+  await page.clock.runFor(20);
+  await expect(loading(page)).toBeVisible();
+  await expect(notes(page)).toHaveCount(0);
+
+  await page.goBack();
+  await expect(notes(page)).toBeVisible();
+  await page.clock.runFor(1_000);
+  await expect(notes(page)).toBeVisible();
+
+  await page.getByRole("link", { name: "About", exact: true }).click();
+  release();
+  await expect(about(page)).toBeVisible();
+});
+
+test("the last of several quick clicks wins", async ({ page }) => {
+  await page.goto("/");
+  await expect(notes(page)).toBeVisible();
+  await page.evaluate(() => {
+    for (const href of ["/about", "/", "/about", "/nope", "/about"]) {
+      const a = Object.assign(document.createElement("a"), { href });
+      document.body.append(a);
+      a.click();
+      a.remove();
+    }
+  });
+  await expect(about(page)).toBeVisible();
+  await expect(page).toHaveURL(/\/about$/);
+});
+
+test("scrolls to the top with the new page, and back restores the position", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 300 });
+  await page.goto("/");
+  await expect(notes(page)).toBeVisible();
+  await page.evaluate(() => scrollTo(0, 150));
+  await page.getByRole("link", { name: "About", exact: true }).click();
+  await expect(about(page)).toBeVisible();
+  expect(await page.evaluate(() => scrollY)).toBe(0);
+  await page.goBack();
+  await expect(notes(page)).toBeVisible();
+  await expect.poll(() => page.evaluate(() => scrollY)).toBe(150);
+});
+
+test("a page whose code failed to load works again after a retry or a new visit", async ({ page }) => {
+  let offline = true;
+  await page.goto("/");
+  await expect(notes(page)).toBeVisible();
+  await page.route(/\/assets\/page-/, (route) => (offline ? route.abort() : route.continue()));
+  const failed = page.getByRole("heading", { name: "Something went wrong" });
+
+  await page.getByRole("link", { name: "About", exact: true }).click();
+  await expect(failed).toBeVisible();
+  await page.getByRole("link", { name: "Notes", exact: true }).click();
+  await expect(notes(page)).toBeVisible();
+  await page.getByRole("link", { name: "About", exact: true }).click();
+  await expect(failed).toBeVisible();
+  offline = false;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(about(page)).toBeVisible();
+
+  await page.reload();
+  offline = true;
+  await page.getByRole("link", { name: "Notes", exact: true }).click();
+  await expect(failed).toBeVisible();
+  offline = false;
+  await page.getByRole("link", { name: "About", exact: true }).click();
+  await expect(about(page)).toBeVisible();
+  await page.getByRole("link", { name: "Notes", exact: true }).click();
+  await expect(notes(page)).toBeVisible();
+});
