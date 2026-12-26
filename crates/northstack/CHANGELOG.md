@@ -10,6 +10,15 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- The user, organization, file and running job lists in `/_admin` stay fast on
+  big databases: they read from indexes instead of sorting the whole table.
+  Adds a migration with three indexes (`northstack_users_created`,
+  `northstack_orgs_created`, `northstack_files_created`).
+
+  **Upgrade:** nothing to do. The first start builds the indexes before it
+  serves requests: a few seconds for a database with a million users and
+  files, well under a second for 100,000.
+
 ## 0.4.0
 
 - Built-in realtime server push via Server-Sent Events (`App::realtime(Realtime::new())`):
