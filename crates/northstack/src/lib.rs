@@ -18,6 +18,7 @@ pub mod auth;
 pub mod backup;
 pub mod cli;
 pub mod codegen;
+mod compress;
 pub mod cpu;
 pub mod cron;
 pub mod db;

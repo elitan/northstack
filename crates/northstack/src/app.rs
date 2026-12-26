@@ -24,7 +24,9 @@ use rust_embed::RustEmbed;
 use sqlx::SqlitePool;
 use sqlx::migrate::Migrator;
 use tokio_util::sync::CancellationToken;
-use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
+use tower_http::compression::predicate::{
+    DefaultPredicate, NotForContentType, Predicate, SizeAbove,
+};
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::trace::TraceLayer;
 
@@ -348,7 +350,9 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
             ))
             .layer(
                 tower_http::compression::CompressionLayer::new().compress_when(
-                    DefaultPredicate::new().and(NotForContentType::const_new("text/event-stream")),
+                    DefaultPredicate::new()
+                        .and(SizeAbove::new(crate::compress::MIN_SIZE as u64))
+                        .and(NotForContentType::const_new("text/event-stream")),
                 ),
             )
             .layer(PropagateRequestIdLayer::new(request_id.clone()))

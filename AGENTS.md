@@ -90,6 +90,7 @@ crates/northstack/
   src/backup.rs           Live SQLite `VACUUM INTO` snapshots, upload, retention, restore
   src/realtime.rs         Built-in SSE realtime push (`GET /events`, live invalidation & events)
   src/rpc.rs              Rpc registry: .query()/.mutation(), Ctx, POST /rpc/{name}
+  src/compress.rs         zstd/gzip for RPC responses; big ones off the runtime threads
   src/error.rs            RpcError, ErrorCode, ensure! macro
   src/db.rs               SQLite settings, db::begin (write transactions), db::NOW
   src/jobs.rs             Job queue in the database: Job trait, Jobs registry, enqueue, workers
