@@ -10,6 +10,7 @@ mod codegen;
 mod compress;
 mod db;
 mod files;
+mod frontend;
 mod jobs;
 mod mail;
 mod realtime;

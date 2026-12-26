@@ -37,7 +37,7 @@ sed -i.bak '/^pub mod notes;$/d' server/src/features/mod.rs && rm server/src/fea
 sed -i.bak '/features::notes::/d' server/src/lib.rs && rm server/src/lib.rs.bak
 
 # Frontend: the example pages and component.
-rm -rf web/app/notes web/app/components web/e2e/notes.spec.ts
+rm -rf web/app/notes web/app/components web/e2e/notes.spec.ts web/e2e/navigation.spec.ts
 cat > web/app/page.tsx <<'TSX'
 // "/": the home page.
 export default function Home() {
