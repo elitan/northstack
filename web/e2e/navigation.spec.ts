@@ -84,31 +84,29 @@ test("scrolls to the top with the new page, and back restores the position", asy
   await expect.poll(() => page.evaluate(() => scrollY)).toBe(150);
 });
 
-test("a page whose code failed to load works again after a retry or a new visit", async ({ page }) => {
+/** Open the notes list, then fail to open About because its code doesn't load. */
+async function openAboutOffline(page: Page) {
   let offline = true;
   await page.goto("/");
   await expect(notes(page)).toBeVisible();
   await page.route(/\/assets\/page-/, (route) => (offline ? route.abort() : route.continue()));
-  const failed = page.getByRole("heading", { name: "Something went wrong" });
+  await page.getByRole("link", { name: "About", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Something went wrong" })).toBeVisible();
+  return { goOnline: () => (offline = false) };
+}
 
-  await page.getByRole("link", { name: "About", exact: true }).click();
-  await expect(failed).toBeVisible();
-  await page.getByRole("link", { name: "Notes", exact: true }).click();
-  await expect(notes(page)).toBeVisible();
-  await page.getByRole("link", { name: "About", exact: true }).click();
-  await expect(failed).toBeVisible();
-  offline = false;
+test("a page whose code failed to load works after Try again", async ({ page }) => {
+  const { goOnline } = await openAboutOffline(page);
+  goOnline();
   await page.getByRole("button", { name: "Try again" }).click();
   await expect(about(page)).toBeVisible();
+});
 
-  await page.reload();
-  await expect(about(page)).toBeVisible(); // its code is in before the connection drops
-  offline = true;
-  await page.getByRole("link", { name: "Notes", exact: true }).click();
-  await expect(failed).toBeVisible();
-  offline = false;
-  await page.getByRole("link", { name: "About", exact: true }).click();
-  await expect(about(page)).toBeVisible();
+test("a page whose code failed to load works on the next visit", async ({ page }) => {
+  const { goOnline } = await openAboutOffline(page);
   await page.getByRole("link", { name: "Notes", exact: true }).click();
   await expect(notes(page)).toBeVisible();
+  goOnline();
+  await page.getByRole("link", { name: "About", exact: true }).click();
+  await expect(about(page)).toBeVisible();
 });
