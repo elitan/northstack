@@ -19,6 +19,55 @@ version's section (`python3 scripts/release.py`).
 
   **Upgrade:** nothing to do.
 
+- Deleting expired rows no longer blocks the app. The hourly cleanup (also run
+  at startup) of finished jobs, expired sessions, invites, verifications and
+  old emails, and `/_admin`'s job purge, deleted everything in one statement:
+  with a million rows, other writes waited for seconds or failed. They now
+  delete small batches with pauses in between and stop on shutdown. A large
+  cleanup or purge takes longer in total; a purge that outlives the request
+  timeout keeps running and is still in the audit log.
+
+  **Upgrade:** nothing to do.
+
+- Claiming background jobs no longer slows down as the queue grows. Each claim
+  used to read and sort every ready job while holding the database's write
+  lock, so a large backlog drained slowly and delayed the app's own writes. It
+  now reads only the few jobs it takes. Jobs still start in `run_at` order.
+
+  **Upgrade:** nothing to do.
+
+- Idle workers no longer read the whole jobs table on every poll after a
+  backlog. The check for ready jobs could switch to a full scan when SQLite's
+  statistics were saved while many jobs were waiting; with 300,000 finished
+  jobs that took about 70 ms per poll, and now takes under 0.1 ms.
+
+  **Upgrade:** nothing to do.
+
+- Deleting an organization or user no longer reads every session, invite and
+  password-reset token while holding the write lock: a new framework migration
+  (`00000000000011_northstack_fk_indexes.sql`) indexes
+  `northstack_sessions.active_org_id`, `northstack_org_invites.invited_by` and
+  `northstack_verifications.user_id`. With 1M sessions and 1M invites a delete
+  takes milliseconds instead of about a second, and other writes no longer
+  wait seconds for it.
+
+  **Upgrade:** nothing to do. The migration runs on the first start (or with
+  `app migrate`), and the app isn't ready until it's done: instant for small
+  databases, about 4-11 s with 1M sessions and 1M invites. With tables
+  that big, deploy at a quiet time, because writes from a version that's still
+  running wait and fail after 5 s. If you start `app serve` and `app worker`
+  separately, run `app migrate` to completion first, or the second one exits
+  with "database is locked" and has to be restarted.
+
+- Fixed: with S3 storage, only the first 1,000 stored files were listed. With
+  more files than that under the backup prefix, `app restore --latest` could
+  restore an old backup instead of the newest, and `BACKUP_KEEP` could leave
+  too many. `Storage::list` now returns every file.
+
+  **Upgrade:** nothing to do. If you used `app restore --latest` with more than
+  1,000 backups in S3, check that you got the newest one. The next backup
+  deletes the old ones beyond `BACKUP_KEEP` that were missed before.
+
 ## 0.4.0
 
 - Built-in realtime server push via Server-Sent Events (`App::realtime(Realtime::new())`):

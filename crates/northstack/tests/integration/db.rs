@@ -69,6 +69,47 @@ async fn concurrent_write_transactions_all_succeed() {
     assert_eq!(n, 64, "no lost updates");
 }
 
+/// Deleting a row makes SQLite look up the rows that reference it, in every
+/// table with a foreign key to it. Without an index on the referencing column
+/// that reads the whole table while holding the write lock, so every foreign
+/// key of the framework needs one.
+#[tokio::test]
+async fn deletes_find_referencing_rows_by_index() {
+    let db = db(&NONE).await;
+    let foreign_keys: Vec<(String, String, String)> = sqlx::query_as(
+        r#"SELECT t.name, fk."from", fk."table"
+           FROM sqlite_schema t JOIN pragma_foreign_key_list(t.name) fk
+           WHERE t.type = 'table' ORDER BY 1, 2"#,
+    )
+    .fetch_all(&*db)
+    .await
+    .unwrap();
+    assert!(foreign_keys.len() >= 10, "{foreign_keys:?}");
+    let mut missing = Vec::new();
+    for (table, column, parent) in &foreign_keys {
+        // The plan of a DELETE includes its foreign key lookups.
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN QUERY PLAN DELETE FROM {parent} WHERE rowid = 1"
+        )))
+        .fetch_all(&*db)
+        .await
+        .unwrap();
+        let lookup = format!("SEARCH {table} USING ");
+        let by_column = format!("({column}=?)");
+        if !plan
+            .iter()
+            .any(|step| step.3.starts_with(&lookup) && step.3.ends_with(&by_column))
+        {
+            missing.push(format!("{table}.{column} -> {parent}: {plan:?}"));
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "foreign keys without a usable index; add one in a new migration:\n{}",
+        missing.join("\n")
+    );
+}
+
 /// Times written by SQL (`NOW`) and times bound from Rust (any precision)
 /// sort chronologically as text, and round-trip through `DateTime<Utc>`.
 #[tokio::test]
