@@ -295,43 +295,61 @@ struct ClaimedJob {
     timeout_secs: i32,
 }
 
+/// Is any job ready? Stops at the first one, so it is cheap at any backlog.
+const READY: &str = r#"
+    SELECT EXISTS (
+        SELECT 1 FROM northstack_jobs
+        WHERE (status = 'queued' AND run_at <= strftime('%Y-%m-%dT%H:%M:%f+00:00'))
+           OR (status = 'running' AND locked_until < strftime('%Y-%m-%dT%H:%M:%f+00:00'))
+    )
+"#;
+
+/// Claim up to `$1` ready jobs, first due first (`run_at`, `id`).
+///
+/// This holds the write lock, so its cost must not grow with the backlog.
+/// "Queued and due" and "lease expired" each read at most `$1` rows, already in
+/// order, from their own index; only those are sorted together. As one `OR`,
+/// SQLite would read and sort every ready job to claim a few.
+///
+/// Expired leases are looked up oldest lease first (what their index is ordered
+/// by), then compete with queued jobs on `run_at`. New work is due later than
+/// what is already waiting, so neither side starves the other.
+const CLAIM: &str = r#"
+    UPDATE northstack_jobs
+    SET status = 'running',
+        attempts = attempts + 1,
+        locked_until = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+' || (timeout_secs + 30) || ' seconds'),
+        updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00')
+    WHERE id IN (
+        SELECT id FROM (
+            SELECT * FROM (
+                SELECT id, run_at FROM northstack_jobs
+                WHERE status = 'queued' AND run_at <= strftime('%Y-%m-%dT%H:%M:%f+00:00')
+                ORDER BY run_at, id
+                LIMIT $1
+            )
+            UNION ALL
+            SELECT * FROM (
+                SELECT id, run_at FROM northstack_jobs
+                WHERE status = 'running' AND locked_until < strftime('%Y-%m-%dT%H:%M:%f+00:00')
+                ORDER BY locked_until, id
+                LIMIT $1
+            )
+        )
+        ORDER BY run_at, id
+        LIMIT $1
+    )
+    RETURNING id, kind, payload, attempts, max_attempts, timeout_secs
+"#;
+
 async fn claim(pool: &SqlitePool, limit: i64) -> sqlx::Result<Vec<ClaimedJob>> {
     // Cheap read first, so idle polling never takes the write lock.
-    let ready: bool = sqlx::query_scalar(
-        r#"
-        SELECT EXISTS (
-            SELECT 1 FROM northstack_jobs
-            WHERE (status = 'queued' AND run_at <= strftime('%Y-%m-%dT%H:%M:%f+00:00'))
-               OR (status = 'running' AND locked_until < strftime('%Y-%m-%dT%H:%M:%f+00:00'))
-        )
-        "#,
-    )
-    .fetch_one(pool)
-    .await?;
+    let ready: bool = sqlx::query_scalar(READY).fetch_one(pool).await?;
     if !ready {
         return Ok(Vec::new());
     }
     // One statement, so it is atomic: SQLite runs one write at a time.
-    sqlx::query_as(
-        r#"
-        UPDATE northstack_jobs
-        SET status = 'running',
-            attempts = attempts + 1,
-            locked_until = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+' || (timeout_secs + 30) || ' seconds'),
-            updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00')
-        WHERE id IN (
-            SELECT id FROM northstack_jobs
-            WHERE (status = 'queued' AND run_at <= strftime('%Y-%m-%dT%H:%M:%f+00:00'))
-               OR (status = 'running' AND locked_until < strftime('%Y-%m-%dT%H:%M:%f+00:00'))
-            ORDER BY run_at, id
-            LIMIT $1
-        )
-        RETURNING id, kind, payload, attempts, max_attempts, timeout_secs
-        "#,
-    )
-    .bind(limit)
-    .fetch_all(pool)
-    .await
+    sqlx::query_as(CLAIM).bind(limit).fetch_all(pool).await
 }
 
 async fn mark_done(pool: &SqlitePool, id: i64, attempts: i32) -> sqlx::Result<()> {
@@ -520,8 +538,9 @@ pub(crate) async fn cleanup(pool: &SqlitePool, retention: Duration, shutdown: &C
 
 #[cfg(test)]
 mod tests {
-    use super::backoff;
-    use std::time::Duration;
+    use super::*;
+    use crate::testing::{TestDb, db};
+    use sqlx::migrate::Migrator;
 
     #[test]
     fn backoff_grows_and_caps() {
@@ -529,5 +548,162 @@ mod tests {
         assert_eq!(backoff(2), Duration::from_secs(20));
         assert_eq!(backoff(3), Duration::from_secs(40));
         assert_eq!(backoff(50), Duration::from_secs(3600));
+    }
+
+    async fn setup() -> TestDb {
+        db(&Migrator::DEFAULT).await
+    }
+
+    /// A job that became due `due` seconds ago. With `expired`, a worker took
+    /// it and its lease ran out that many seconds ago (negative: still held).
+    async fn add(pool: &SqlitePool, id: i64, due: i64, expired: Option<i64>) {
+        sqlx::query(
+            "INSERT INTO northstack_jobs
+                 (id, kind, payload, max_attempts, timeout_secs, run_at, status, attempts, locked_until)
+             VALUES ($1, 'test', '{}', 5, 60,
+                 strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', (-$2) || ' seconds'),
+                 iif($3 IS NULL, 'queued', 'running'), iif($3 IS NULL, 0, 1),
+                 strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', (-$3) || ' seconds'))",
+        )
+        .bind(id)
+        .bind(due)
+        .bind(expired)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// Claim `limit` jobs; their ids, sorted (a batch starts all at once).
+    async fn claim_ids(pool: &SqlitePool, limit: i64) -> Vec<i64> {
+        let mut ids: Vec<i64> = claim(pool, limit)
+            .await
+            .unwrap()
+            .iter()
+            .map(|job| job.id)
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    async fn plan(pool: &SqlitePool, sql: &'static str) -> String {
+        let rows: Vec<(i64, i64, i64, String)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        let steps: Vec<String> = rows.into_iter().map(|row| row.3).collect();
+        steps.join("\n")
+    }
+
+    /// A claim holds the write lock, so it must read a few index entries and
+    /// not the backlog, with and without planner statistics.
+    #[tokio::test]
+    async fn claim_never_reads_or_sorts_the_backlog() {
+        let db = setup().await;
+        for id in 0..200 {
+            add(&db, id, 1000 - id, (id % 2 == 0).then_some(10)).await;
+        }
+        for analyzed in [false, true] {
+            if analyzed {
+                sqlx::query("ANALYZE").execute(&*db).await.unwrap();
+            }
+            let claim = plan(&db, CLAIM).await;
+            for index in ["northstack_jobs_ready", "northstack_jobs_expired"] {
+                assert!(claim.contains(index), "{index} unused:\n{claim}");
+            }
+            assert!(!claim.contains("MULTI-INDEX OR"), "{claim}");
+            assert!(!claim.contains("SCAN northstack_jobs"), "{claim}");
+            // The one sort is the last step's, over at most two LIMITs of rows.
+            assert_eq!(claim.matches("TEMP B-TREE").count(), 1, "{claim}");
+
+            let ready = plan(&db, READY).await;
+            assert!(!ready.contains("SCAN northstack_jobs"), "{ready}");
+            assert!(!ready.contains("TEMP B-TREE"), "{ready}");
+        }
+    }
+
+    #[tokio::test]
+    async fn claims_the_first_due_jobs_and_ties_by_id() {
+        let db = setup().await;
+        add(&db, 1, 10, None).await;
+        add(&db, 2, 30, None).await;
+        add(&db, 3, 20, None).await;
+        add(&db, 4, -60, None).await; // not due yet
+        sqlx::query(
+            "INSERT INTO northstack_jobs (id, kind, payload, max_attempts, timeout_secs, run_at)
+             SELECT 10 - id, kind, payload, 5, 60, run_at FROM northstack_jobs WHERE id = 1",
+        )
+        .execute(&*db)
+        .await
+        .unwrap(); // id 9, due at the same time as 1
+        assert_eq!(claim_ids(&db, 1).await, [2]);
+        assert_eq!(claim_ids(&db, 2).await, [1, 3]);
+        assert_eq!(claim_ids(&db, 8).await, [9]);
+        assert!(claim_ids(&db, 8).await.is_empty());
+    }
+
+    /// Expired leases and queued jobs share one line, ordered by `run_at`,
+    /// however many of the other kind are waiting.
+    #[tokio::test]
+    async fn expired_leases_and_queued_jobs_do_not_starve_each_other() {
+        let db = setup().await;
+        for i in 0..20 {
+            add(&db, 100 + i, 100, None).await;
+            add(&db, 200 + i, 50, Some(5)).await;
+        }
+        add(&db, 1, 200, Some(1)).await; // expired last, but due first
+        add(&db, 2, 75, None).await; // due before every other expired one
+        add(&db, 3, 300, Some(-60)).await; // lease still held
+        // 1 is due first and there is room to see it past the older leases.
+        assert_eq!(claim_ids(&db, 21).await.first(), Some(&1));
+        assert_eq!(claim_ids(&db, 1).await, [2]);
+        assert_eq!(claim_ids(&db, 50).await, (200..220).collect::<Vec<_>>());
+        assert!(claim_ids(&db, 50).await.is_empty(), "3 is still leased");
+    }
+
+    #[tokio::test]
+    async fn an_expired_lease_is_claimed_once_as_a_new_attempt() {
+        let db = setup().await;
+        add(&db, 1, 60, Some(5)).await;
+        let claimed = claim(&db, 8).await.unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert_eq!((claimed[0].id, claimed[0].attempts), (1, 2));
+        assert!(claim_ids(&db, 8).await.is_empty(), "the lease was renewed");
+    }
+
+    /// Two processes (separate pools on one file) claiming as fast as they can
+    /// from queued jobs and expired leases: no job goes to both.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_claimers_never_get_the_same_job() {
+        let db = setup().await;
+        const N: i64 = 400;
+        for id in 0..N {
+            add(&db, id, 1000 - id, (id % 2 == 0).then_some(10)).await;
+        }
+        let url = format!("sqlite:{}", db.connect_options().get_filename().display());
+        let other = crate::db::connect(&url, 2).await.unwrap();
+        let start = Arc::new(tokio::sync::Barrier::new(2));
+        let mut claimers = Vec::new();
+        for pool in [db.pool(), other.clone()] {
+            let start = start.clone();
+            claimers.push(tokio::spawn(async move {
+                start.wait().await;
+                let mut got = Vec::new();
+                loop {
+                    let ids = claim_ids(&pool, 3).await;
+                    if ids.is_empty() {
+                        return got;
+                    }
+                    got.extend(ids);
+                }
+            }));
+        }
+        let mut all = Vec::new();
+        for claimer in claimers {
+            all.extend(claimer.await.unwrap());
+        }
+        all.sort();
+        assert_eq!(all, (0..N).collect::<Vec<_>>());
+        other.close().await;
     }
 }

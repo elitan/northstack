@@ -20,6 +20,13 @@ version's section (`python3 scripts/release.py`).
 
   **Upgrade:** nothing to do.
 
+- Claiming background jobs no longer slows down as the queue grows. Each claim
+  used to read and sort every ready job while holding the database's write
+  lock, so a large backlog drained slowly and delayed the app's own writes. It
+  now reads only the few jobs it takes. Jobs still start in `run_at` order.
+
+  **Upgrade:** nothing to do.
+
 ## 0.4.0
 
 - Built-in realtime server push via Server-Sent Events (`App::realtime(Realtime::new())`):
