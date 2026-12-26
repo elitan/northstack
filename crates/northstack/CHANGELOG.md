@@ -10,14 +10,38 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Claiming background jobs no longer slows down as the queue grows. Each claim
+  used to read and sort every ready job while holding the database's write
+  lock, so a large backlog drained slowly and delayed the app's own writes. It
+  now reads only the few jobs it takes. Jobs still start in `run_at` order.
+
+  **Upgrade:** nothing to do.
+
+- Deleting an organization or user no longer reads every session, invite and
+  password-reset token while holding the write lock: a new framework migration
+  (`00000000000011_northstack_fk_indexes.sql`) indexes
+  `northstack_sessions.active_org_id`, `northstack_org_invites.invited_by` and
+  `northstack_verifications.user_id`. With 1M sessions and 1M invites a delete
+  takes milliseconds instead of about a second, and other writes no longer
+  wait seconds for it.
+
+  **Upgrade:** nothing to do. The migration runs on the first start (or with
+  `app migrate`), and the app isn't ready until it's done: instant for small
+  databases, about 4-11 s with 1M sessions and 1M invites. With tables
+  that big, deploy at a quiet time, because writes from a version that's still
+  running wait and fail after 5 s. If you start `app serve` and `app worker`
+  separately, run `app migrate` to completion first, or the second one exits
+  with "database is locked" and has to be restarted.
+
 - The user, organization, file and running job lists in `/_admin` stay fast on
   big databases: they read from indexes instead of sorting the whole table.
-  Adds a migration with three indexes (`northstack_users_created`,
-  `northstack_orgs_created`, `northstack_files_created`).
+  A new framework migration (`00000000000010_northstack_admin_lists.sql`)
+  indexes `created_at` in `northstack_users`, `northstack_orgs` and
+  `northstack_files`.
 
-  **Upgrade:** nothing to do. The first start builds the indexes before it
-  serves requests: a few seconds for a database with a million users and
-  files, well under a second for 100,000.
+  **Upgrade:** nothing to do. The migration runs on the first start (or with
+  `app migrate`): a few seconds with 1M users and 1M files, well under a second
+  with 100,000. The advice for big databases in the entry above applies here too.
 
 ## 0.4.0
 

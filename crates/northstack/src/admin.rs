@@ -1552,13 +1552,7 @@ async fn remove_org_member(
     if res.rows_affected() == 0 {
         return Err(RpcError::not_found("membership not found"));
     }
-    sqlx::query(
-        "UPDATE northstack_sessions SET active_org_id = NULL WHERE user_id = $1 AND active_org_id = $2",
-    )
-    .bind(user_id)
-    .bind(org_id)
-    .execute(&mut *tx)
-    .await?;
+    crate::orgs::leave_active_org(&mut *tx, user_id, org_id).await?;
     tx.commit().await?;
     record_audit(
         &st.pool,
