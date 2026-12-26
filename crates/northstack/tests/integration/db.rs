@@ -288,7 +288,7 @@ const SESSION_LOOKUP: &str = "
       AND u.blocked_at IS NULL
       AND s.expires_at > strftime('%Y-%m-%dT%H:%M:%f+00:00')";
 
-/// `claim` in jobs.rs, which every idle worker polls.
+/// `READY` in jobs.rs, which every idle worker polls.
 const JOB_READY: &str = "
     SELECT EXISTS (
         SELECT 1 FROM northstack_jobs

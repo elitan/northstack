@@ -10,6 +10,13 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Claiming background jobs no longer slows down as the queue grows. Each claim
+  used to read and sort every ready job while holding the database's write
+  lock, so a large backlog drained slowly and delayed the app's own writes. It
+  now reads only the few jobs it takes. Jobs still start in `run_at` order.
+
+  **Upgrade:** nothing to do.
+
 - Tables that were nearly empty at the last clean shutdown keep using their
   indexes when they grow quickly. SQLite saved "this table has 1 row" and then
   read whole tables, for up to about 30 minutes after a launch or an import:
