@@ -59,6 +59,15 @@ version's section (`python3 scripts/release.py`).
   1,000 backups in S3, check that you got the newest one. The next backup
   deletes the old ones beyond `BACKUP_KEEP` that were missed before.
 
+- The embedded frontend is gzipped once per file instead of on every request,
+  and served from the binary without copying. Responses now have a
+  `Content-Length`, and an `ETag`, so `index.html` and other files outside
+  `assets/` answer `304 Not Modified` when the browser already has them. Fonts
+  (`woff`, `woff2`), video, audio and zip files are no longer gzipped: they are
+  compressed already.
+
+  **Upgrade:** nothing to do.
+
 ## 0.4.0
 
 - Built-in realtime server push via Server-Sent Events (`App::realtime(Realtime::new())`):
