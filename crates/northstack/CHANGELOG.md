@@ -117,6 +117,17 @@ version's section (`python3 scripts/release.py`).
   platform's stop timeout (`docker run --stop-timeout`, 10 s by default) at
   least 5 s above it.
 
+- The user, organization, file and running job lists in `/_admin` stay fast on
+  big databases: they read from indexes instead of sorting the whole table.
+  A new framework migration (`00000000000010_northstack_admin_lists.sql`)
+  indexes `created_at` in `northstack_users`, `northstack_orgs` and
+  `northstack_files`.
+
+  **Upgrade:** nothing to do. The migration runs on the first start (or with
+  `app migrate`): a few seconds with 1M users and 1M files, well under a second
+  with 100,000. For big databases, follow the advice in the entry on deleting an
+  organization or user: this migration needs the same care.
+
 ## 0.4.0
 
 - Built-in realtime server push via Server-Sent Events (`App::realtime(Realtime::new())`):
