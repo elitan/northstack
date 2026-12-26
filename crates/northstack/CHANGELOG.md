@@ -17,6 +17,22 @@ version's section (`python3 scripts/release.py`).
 
   **Upgrade:** nothing to do.
 
+- Deleting an organization or user no longer reads every session, invite and
+  password-reset token while holding the write lock: a new framework migration
+  (`00000000000011_northstack_fk_indexes.sql`) indexes
+  `northstack_sessions.active_org_id`, `northstack_org_invites.invited_by` and
+  `northstack_verifications.user_id`. With 1M sessions and 1M invites a delete
+  takes milliseconds instead of about a second, and other writes no longer
+  wait seconds for it.
+
+  **Upgrade:** nothing to do. The migration runs on the first start (or with
+  `app migrate`), and the app isn't ready until it's done: instant for small
+  databases, about 4-11 s with 1M sessions and 1M invites. With tables
+  that big, deploy at a quiet time, because writes from a version that's still
+  running wait and fail after 5 s. If you start `app serve` and `app worker`
+  separately, run `app migrate` to completion first, or the second one exits
+  with "database is locked" and has to be restarted.
+
 - `GET /files/{id}` streams from local disk and S3 instead of reading the whole
   file into memory first, so the download starts at once and memory no longer
   grows with the file size. It answers `Range` requests (`206`/`416`,
