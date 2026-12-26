@@ -10,14 +10,36 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Claiming background jobs no longer slows down as the queue grows. Each claim
+  used to read and sort every ready job while holding the database's write
+  lock, so a large backlog drained slowly and delayed the app's own writes. It
+  now reads only the few jobs it takes. Jobs still start in `run_at` order.
+
+  **Upgrade:** nothing to do.
+
+- Deleting an organization or user no longer reads every session, invite and
+  password-reset token while holding the write lock: a new framework migration
+  (`00000000000011_northstack_fk_indexes.sql`) indexes
+  `northstack_sessions.active_org_id`, `northstack_org_invites.invited_by` and
+  `northstack_verifications.user_id`. With 1M sessions and 1M invites a delete
+  takes milliseconds instead of about a second, and other writes no longer
+  wait seconds for it.
+
+  **Upgrade:** nothing to do. The migration runs on the first start (or with
+  `app migrate`), and the app isn't ready until it's done: instant for small
+  databases, about 4-11 s with 1M sessions and 1M invites. With tables
+  that big, deploy at a quiet time, because writes from a version that's still
+  running wait and fail after 5 s. If you start `app serve` and `app worker`
+  separately, run `app migrate` to completion first, or the second one exits
+  with "database is locked" and has to be restarted.
+
 - Pages open as soon as their code and data are there. Before, every page that
   had to load anything showed `loading.tsx` for at least 300 ms, also on the
   first page load. Now the old page stays for up to 100 ms and `loading.tsx`
   only shows after that. The new page scrolls to the top when it appears, not
   before. In that time the old page still runs: a timer in it that calls
-  `navigate("?...")` changes the new page's URL. In
-  browser tests, wait for the new page's content after a click, not for the
-  URL or `loading.tsx`.
+  `navigate("?...")` changes the new page's URL. In browser tests, wait
+  for the new page's content after a click, not for the URL or `loading.tsx`.
 
   **Upgrade:** nothing to do.
 
