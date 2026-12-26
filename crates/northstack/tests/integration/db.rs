@@ -402,10 +402,11 @@ async fn statistics_of_bigger_tables_are_kept() {
     );
 }
 
-/// A database that can't be written to right now, or at all, still opens
-/// without waiting for the lock, with the usual settings.
+/// A database that can't be written to right now, or at all, still opens, with
+/// the usual settings. (That it doesn't wait long for the lock is tested in
+/// src/db.rs.)
 #[tokio::test]
-async fn small_statistics_never_block_a_connection() {
+async fn small_statistics_never_fail_a_connection() {
     let db = db(&NONE).await;
     let url = small_database_closed_cleanly(&db).await;
 
@@ -428,12 +429,7 @@ async fn small_statistics_never_block_a_connection() {
         .execute(&mut writer)
         .await
         .unwrap();
-    let start = std::time::Instant::now();
     let pool = northstack::db::connect(&url, 1).await.unwrap();
-    assert!(
-        start.elapsed() < Duration::from_secs(4),
-        "waited for the lock"
-    );
     let timeout: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
         .fetch_one(&pool)
         .await

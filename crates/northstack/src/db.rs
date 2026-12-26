@@ -169,3 +169,55 @@ pub fn file_path(url: &str) -> sqlx::Result<PathBuf> {
     }
     Ok(options(url)?.get_filename().to_path_buf())
 }
+
+#[cfg(test)]
+mod tests {
+    use sqlx::ConnectOptions;
+
+    use super::*;
+
+    /// Raising the statistics gives up on a locked database by itself, instead
+    /// of using the connection's own, longer busy timeout.
+    #[tokio::test]
+    async fn raising_statistics_does_not_wait_for_a_long_write() {
+        let db = crate::testing::db(&sqlx::migrate::Migrator::DEFAULT).await;
+        // Saves "1 row" for this table.
+        sqlx::raw_sql(
+            "CREATE TABLE t (a INTEGER); CREATE INDEX t_a ON t (a);
+             INSERT INTO t VALUES (1); ANALYZE t;",
+        )
+        .execute(&*db)
+        .await
+        .unwrap();
+        let path: String = sqlx::query_scalar("SELECT file FROM pragma_database_list")
+            .fetch_one(&*db)
+            .await
+            .unwrap();
+        // The lock is held until this has returned, and this connection would
+        // wait a day for it. So this returns only if the limit is in force,
+        // however slow the machine is; the timeout just turns a hang into a
+        // failure.
+        let mut conn = options(&path)
+            .unwrap()
+            .busy_timeout(Duration::from_secs(24 * 60 * 60))
+            .connect()
+            .await
+            .unwrap();
+        let writer = begin(&db).await.unwrap();
+        let raised =
+            tokio::time::timeout(Duration::from_secs(120), raise_small_statistics(&mut conn))
+                .await
+                .expect("waits for the lock with the connection's own busy timeout");
+        let error = raised.expect_err("the database is locked");
+        assert!(error.to_string().contains("locked"), "{error}");
+        writer.rollback().await.unwrap();
+
+        // Without the lock it works.
+        raise_small_statistics(&mut conn).await.unwrap();
+        let stat: String = sqlx::query_scalar("SELECT stat FROM sqlite_stat1 WHERE idx = 't_a'")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(stat, "100 1");
+    }
+}
