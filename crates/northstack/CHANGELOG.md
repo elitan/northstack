@@ -98,6 +98,12 @@ version's section (`python3 scripts/release.py`).
 
   **Upgrade:** nothing to do.
 
+- Big RPC responses no longer block other requests while they are compressed:
+  from 32 KB they are gzipped on a blocking thread instead of a runtime thread.
+  Gzip is also about twice as fast for all big responses.
+
+  **Upgrade:** nothing to do.
+
 ## 0.4.0
 
 - Built-in realtime server push via Server-Sent Events (`App::realtime(Realtime::new())`):

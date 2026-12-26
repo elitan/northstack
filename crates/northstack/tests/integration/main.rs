@@ -7,6 +7,7 @@ mod admin;
 mod auth;
 mod backup;
 mod codegen;
+mod compress;
 mod db;
 mod files;
 mod frontend;
