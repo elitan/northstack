@@ -1054,9 +1054,11 @@ CREATE TABLE people ( -- Someone with an account. @name(Person)
   builds the frontend into the binary, starts it on :3100 with its own database
   (`target/e2e/app.db`, reset each run) and runs them in headless Chromium; CI runs
   it too. Keep them few: one test per important user flow, using labels and
-  roles (`page.getByLabel("Title")`), not CSS classes. `app.spec.ts` checks any
-  app (loads without console errors, unknown URLs 404); `notes.spec.ts` walks
-  through the example. `just e2e notes` runs only matching files.
+  roles (`page.getByLabel("Title")`), not CSS classes. After a navigation, wait
+  for something only the new page shows, not just for the URL: the URL changes
+  first. `app.spec.ts` checks any app (loads without console errors, unknown
+  URLs 404); `notes.spec.ts` walks through the example. `just e2e notes` runs
+  only matching files.
 
 ## Running in production
 

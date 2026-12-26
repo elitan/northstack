@@ -83,10 +83,15 @@ version's section (`python3 scripts/release.py`).
   first page load. Now the old page stays for up to 100 ms and `loading.tsx`
   only shows after that. The new page scrolls to the top when it appears, not
   before. In that time the old page still runs: a timer in it that calls
-  `navigate("?...")` changes the new page's URL. In browser tests, wait
-  for the new page's content after a click, not for the URL or `loading.tsx`.
+  `navigate("?...")` changes the new page's URL.
 
-  **Upgrade:** nothing to do.
+  **Upgrade:** in `web/e2e/*.spec.ts`, find every click or `navigate` after
+  which the test only waits for the URL (`toHaveURL`) or for `loading.tsx`, and
+  wait for something only the new page shows before using the page. The URL now
+  changes up to 100 ms before the page does, so a test could fill in a field on
+  the old page. In the example's `notes.spec.ts`, add
+  `await expect(page.getByLabel("Title")).toHaveValue(title);` after
+  `const url = page.url();`. Nothing else to do.
 
 - A page whose code failed to load (a dropped connection) loads again on "Try
   again" or the next visit. Before, it stayed broken until a full reload.
