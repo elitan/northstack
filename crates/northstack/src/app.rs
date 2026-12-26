@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::http::{HeaderName, StatusCode};
+use axum::http::{Extensions, HeaderMap, HeaderName, Method, StatusCode, Uri, Version};
 use axum::response::IntoResponse;
 use clap::{Parser, Subcommand};
 use rust_embed::RustEmbed;
@@ -37,6 +37,7 @@ use crate::jobs::{Jobs, WorkerConfig, run_workers};
 use crate::mail::Mailer;
 use crate::realtime::Realtime;
 use crate::rpc::Rpc;
+use crate::web::Frontend;
 
 static NORTHSTACK_MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
@@ -120,9 +121,6 @@ pub struct Config {
     pub migrate_on_start: bool,
 }
 
-type AssetFn =
-    fn(axum::http::Uri) -> std::pin::Pin<Box<dyn Future<Output = axum::response::Response> + Send>>;
-
 /// Builder for the whole application.
 pub struct App<S> {
     rpc: Rpc<S>,
@@ -134,7 +132,7 @@ pub struct App<S> {
     admin: Option<Admin>,
     realtime: Option<Realtime>,
     migrator: Option<&'static Migrator>,
-    assets: Option<AssetFn>,
+    frontend: Option<Arc<Frontend>>,
     routes: Option<axum::Router<S>>,
     ts_out: PathBuf,
 }
@@ -151,7 +149,7 @@ impl<S: Clone + Send + Sync + 'static> Default for App<S> {
             admin: None,
             realtime: None,
             migrator: None,
-            assets: None,
+            frontend: None,
             routes: None,
             ts_out: PathBuf::from("web/northstack"),
         }
@@ -231,7 +229,7 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
     }
     /// Serve a frontend embedded with `#[derive(RustEmbed)]`.
     pub fn frontend<E: RustEmbed + 'static>(mut self) -> Self {
-        self.assets = Some(|uri| Box::pin(crate::web::serve::<E>(uri)));
+        self.frontend = Some(Arc::new(Frontend::new::<E>()));
         self
     }
     /// Extra hand-written axum routes (webhooks, file downloads, ...).
@@ -337,8 +335,11 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
                     }
                 }),
             );
-        if let Some(assets) = self.assets {
-            router = router.fallback(move |uri: axum::http::Uri| assets(uri));
+        if let Some(frontend) = self.frontend.clone() {
+            router = router.fallback(move |method: Method, uri: Uri, headers: HeaderMap| {
+                let frontend = frontend.clone();
+                async move { frontend.serve(method, uri, headers).await }
+            });
         }
         let request_id = HeaderName::from_static("x-request-id");
         router
@@ -348,7 +349,11 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
             ))
             .layer(
                 tower_http::compression::CompressionLayer::new().compress_when(
-                    DefaultPredicate::new().and(NotForContentType::const_new("text/event-stream")),
+                    DefaultPredicate::new()
+                        .and(NotForContentType::const_new("text/event-stream"))
+                        .and(|_: StatusCode, _: Version, _: &HeaderMap, ext: &Extensions| {
+                            crate::web::encoding_undecided(ext)
+                        }),
                 ),
             )
             .layer(PropagateRequestIdLayer::new(request_id.clone()))

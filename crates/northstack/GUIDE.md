@@ -800,7 +800,9 @@ For endpoints that aren't RPC (webhooks, file downloads), add a plain axum
 router in `server/src/lib.rs`: `.routes(axum::Router::new().route("/webhooks/x", post(handler)))`.
 Built-in routes: `POST /rpc/{name}`, `GET /healthz` (liveness), `GET /readyz`
 (database reachable). Everything else serves the embedded frontend, with
-`index.html` as the fallback for client-side routes.
+`index.html` as the fallback for client-side routes. Files are gzipped once,
+when first requested, and files under `assets/` are cached by the browser for a
+year; the rest are revalidated with an `ETag`.
 
 ## Frontend reference
 
