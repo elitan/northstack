@@ -27,6 +27,13 @@ version's section (`python3 scripts/release.py`).
 
   **Upgrade:** nothing to do.
 
+- Idle workers no longer read the whole jobs table on every poll after a
+  backlog. The check for ready jobs could switch to a full scan when SQLite's
+  statistics were saved while many jobs were waiting; with 300,000 finished
+  jobs that took about 70 ms per poll, and now takes under 0.1 ms.
+
+  **Upgrade:** nothing to do.
+
 - Deleting an organization or user no longer reads every session, invite and
   password-reset token while holding the write lock: a new framework migration
   (`00000000000011_northstack_fk_indexes.sql`) indexes
