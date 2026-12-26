@@ -180,6 +180,25 @@ pub(crate) fn rpc<S: Clone + Send + Sync + 'static>() -> Rpc<S> {
         .mutation("orgs.acceptInvite", accept_invite::<S>)
 }
 
+/// The `+` keeps SQLite off the `active_org_id` index: it would read the
+/// sessions of the whole organization instead of the user's few.
+const LEAVE_ACTIVE_ORG: &str = "UPDATE northstack_sessions SET active_org_id = NULL
+     WHERE user_id = $1 AND +active_org_id = $2";
+
+/// Clear `org_id` from the sessions of a user who is no longer a member.
+pub(crate) async fn leave_active_org(
+    db: impl SqliteExecutor<'_>,
+    user_id: Uuid,
+    org_id: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query(LEAVE_ACTIVE_ORG)
+        .bind(user_id)
+        .bind(org_id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 /// The user's first organization (oldest membership), used to populate
 /// `active_org_id` on login when organizations are enabled.
 pub(crate) async fn first_org_for_user(
@@ -364,14 +383,7 @@ async fn remove_member<S>(ctx: Ctx<S>, input: RemoveMemberInput) -> RpcResult<()
         .bind(input.user_id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query(
-        "UPDATE northstack_sessions SET active_org_id = NULL
-         WHERE user_id = $1 AND active_org_id = $2",
-    )
-    .bind(input.user_id)
-    .bind(org.id)
-    .execute(&mut *tx)
-    .await?;
+    leave_active_org(&mut *tx, input.user_id, org.id).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -652,5 +664,26 @@ mod tests {
         assert!(OrgRole::Admin.satisfies(OrgRole::Member));
         assert!(!OrgRole::Member.satisfies(OrgRole::Admin));
         assert!(OrgRole::Member.satisfies(OrgRole::Member));
+    }
+
+    /// Removing one member of a huge organization reads that user's sessions,
+    /// not the organization's.
+    #[tokio::test]
+    async fn leaving_an_org_looks_up_sessions_by_user() {
+        let db = crate::testing::db(&sqlx::migrate::Migrator::DEFAULT).await;
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN QUERY PLAN {LEAVE_ACTIVE_ORG}"
+        )))
+        .bind(Uuid::nil())
+        .bind(Uuid::nil())
+        .fetch_all(&*db)
+        .await
+        .unwrap();
+        assert!(
+            plan.iter().any(|step| step
+                .3
+                .contains("USING INDEX northstack_sessions_user (user_id=?)")),
+            "{plan:?}"
+        );
     }
 }
