@@ -10,6 +10,13 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Claiming background jobs no longer slows down as the queue grows. Each claim
+  used to read and sort every ready job while holding the database's write
+  lock, so a large backlog drained slowly and delayed the app's own writes. It
+  now reads only the few jobs it takes. Jobs still start in `run_at` order.
+
+  **Upgrade:** nothing to do.
+
 - Shutdown has a deadline. After SIGTERM/SIGINT, requests in flight get
   `SHUTDOWN_TIMEOUT_SECS` (new, default `5`) to finish; then the app closes the
   database (at most 3 s) and exits without them. Before, one client that
