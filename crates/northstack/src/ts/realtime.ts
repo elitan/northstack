@@ -1,6 +1,7 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { clientBaseUrl } from "./client";
 import { queryClient, setSessionChangeHandler } from "./react";
+import { changed } from "./refetch";
 
 /** Connection state of the shared Server-Sent Events stream (`GET /events`). */
 export type RealtimeStatus = "idle" | "connecting" | "open" | "reconnecting";
@@ -63,19 +64,12 @@ function openSource(): void {
     if (!parsed || typeof parsed !== "object" || !("keys" in parsed)) return;
     const keys = (parsed as { keys?: unknown }).keys;
     if (!Array.isArray(keys)) return;
-    for (const key of keys) {
-      if (typeof key !== "string") continue;
-      if (key === "" || key === "*") {
-        void queryClient.invalidateQueries();
-      } else {
-        void queryClient.invalidateQueries({ queryKey: key.split(".") });
-      }
-    }
+    changed(keys.filter((key) => typeof key === "string"));
   });
 
   es.addEventListener("resync", () => {
     if (source !== es) return;
-    void queryClient.invalidateQueries();
+    changed(["*"]);
   });
 
   es.addEventListener("event", (ev) => {

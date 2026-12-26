@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
-use axum::http::header::{HeaderName, HeaderValue};
+use axum::http::header::{CONTENT_ENCODING, CONTENT_TYPE, HeaderName, HeaderValue, VARY};
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
@@ -27,6 +27,7 @@ use ts_rs::TS;
 
 use crate::auth::AuthUser;
 use crate::codegen::TsInfo;
+use crate::compress::{accepts_gzip, gzip_big};
 use crate::error::RpcError;
 use crate::orgs::AuthOrg;
 use crate::realtime::Realtime;
@@ -257,6 +258,7 @@ async fn dispatch<S: Clone + Send + Sync + 'static>(
         return RpcError::not_found(format!("unknown procedure {name}")).into_response();
     };
     let (parts, body) = request.into_parts();
+    let gzip = accepts_gzip(&parts.headers);
     let body = match axum::body::to_bytes(body, 10 * 1024 * 1024).await {
         Ok(b) => b,
         Err(e) => return RpcError::bad_request(format!("invalid body: {e}")).into_response(),
@@ -277,11 +279,17 @@ async fn dispatch<S: Clone + Send + Sync + 'static>(
     .await;
     match result {
         Ok(json) => {
-            let mut res = (
-                [(axum::http::header::CONTENT_TYPE, "application/json")],
-                json,
-            )
-                .into_response();
+            let (body, gzipped) = if gzip {
+                gzip_big(json).await
+            } else {
+                (json.into(), false)
+            };
+            let mut res = ([(CONTENT_TYPE, "application/json")], body).into_response();
+            if gzipped {
+                let headers = res.headers_mut();
+                headers.insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+                headers.insert(VARY, HeaderValue::from_static("accept-encoding"));
+            }
             if let Ok(headers) = response_headers.lock() {
                 for (name, value) in headers.iter() {
                     res.headers_mut().append(name.clone(), value.clone());

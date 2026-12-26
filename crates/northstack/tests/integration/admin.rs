@@ -838,6 +838,64 @@ async fn admin_ops_features_password_files_invites_purge_download_db_audit() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The lists read from indexes. They must show exactly what sorting the whole
+/// table shows, also when many rows are equally old.
+#[tokio::test]
+async fn admin_lists_match_plain_sorts() {
+    let db = db(&NONE).await;
+    let pool = db.pool();
+    let app = App::<()>::new()
+        .auth(Auth::new().organizations())
+        .admin(Admin::default().token("tok"));
+    let admin = Client::new(app.router((), pool.clone(), Duration::from_secs(30)))
+        .with_header("authorization", "Bearer tok");
+    // Random ids, so they say nothing about age.
+    sqlx::raw_sql(
+        "WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < 500)
+         INSERT INTO northstack_users (id, email, password_hash, created_at)
+         SELECT randomblob(16), i || '@example.com', '', '2026-01-' || printf('%02d', 1 + i * 7 % 28) || 'T00:00:00.000+00:00' FROM s;
+         INSERT INTO northstack_orgs (id, name, slug, created_at)
+         SELECT randomblob(16), email, email, created_at FROM northstack_users;
+         INSERT INTO northstack_files (id, size_bytes, uploaded_by, created_at)
+         SELECT randomblob(16), rowid, id, created_at FROM northstack_users;
+         INSERT INTO northstack_jobs (kind, payload, status, max_attempts, timeout_secs, locked_until)
+         SELECT 'k', '{}', CASE WHEN rowid % 3 THEN 'done' ELSE 'running' END, 3, 60,
+                '2099-01-01T00:00:' || printf('%02d', rowid * 7 % 60) FROM northstack_users;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    for (path, plain) in [
+        (
+            "users",
+            "SELECT lower(hex(id)) FROM northstack_users ORDER BY +created_at DESC, rowid LIMIT 200",
+        ),
+        (
+            "orgs",
+            "SELECT lower(hex(id)) FROM northstack_orgs ORDER BY +created_at DESC, rowid LIMIT 200",
+        ),
+        (
+            "files",
+            "SELECT lower(hex(id)) FROM northstack_files ORDER BY +created_at DESC, rowid LIMIT 200",
+        ),
+        (
+            "jobs?status=running",
+            "SELECT CAST(id AS TEXT) FROM northstack_jobs WHERE +status = 'running' ORDER BY id DESC LIMIT 100",
+        ),
+    ] {
+        let expected: Vec<String> = sqlx::query_scalar(plain).fetch_all(&pool).await.unwrap();
+        let (status, body) = admin.get(&format!("/_admin/api/{path}")).await;
+        assert_eq!(status, 200, "{path}");
+        let rows: Vec<Value> = serde_json::from_slice(&body).unwrap();
+        let ids: Vec<String> = rows
+            .iter()
+            .map(|r| r["id"].to_string().replace(['"', '-'], ""))
+            .collect();
+        assert_eq!(ids, expected, "{path}");
+    }
+}
+
 async fn add_done_jobs(pool: &sqlx::SqlitePool, n: i64) {
     sqlx::query(
         "WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < $1)

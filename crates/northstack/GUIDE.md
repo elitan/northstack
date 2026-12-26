@@ -669,6 +669,10 @@ if let Some(rt) = ctx.realtime() {
   otherwise) and automatically scopes delivery to the session's user and active
   org. Call `Realtime::new().allow_anonymous()` if logged-out visitors should
   also receive global (`invalidate` / `publish`) events.
+- **Many changes:** invalidate after every write; browsers keep up. Per query, a
+  change refetches at once, changes that arrive close together share a refetch
+  (at most one starts every 250 ms), and none is cancelled for a newer change,
+  so the page keeps updating and ends with the final data.
 - **Reliability:** `GET /events` disables gzip compression and proxy buffering
   (`X-Accel-Buffering: no`), sends periodic SSE keepalives (`Realtime::keepalive`,
   default 15 s), closes open streams cleanly on SIGTERM/SIGINT, and automatically
@@ -802,7 +806,9 @@ For endpoints that aren't RPC (webhooks, file downloads), add a plain axum
 router in `server/src/lib.rs`: `.routes(axum::Router::new().route("/webhooks/x", post(handler)))`.
 Built-in routes: `POST /rpc/{name}`, `GET /healthz` (liveness), `GET /readyz`
 (database reachable). Everything else serves the embedded frontend, with
-`index.html` as the fallback for client-side routes.
+`index.html` as the fallback for client-side routes. Files are gzipped once,
+when first requested, and files under `assets/` are cached by the browser for a
+year; the rest are revalidated with an `ETag`.
 
 ## Frontend reference
 
@@ -821,7 +827,7 @@ A client-rendered React app. Everything comes from one import:
 | `web/app/layout.tsx` | Wraps every page below its folder; layouts nest |
 | `web/app/not-found.tsx` | Unknown URLs, `notFound()`, and `NOT_FOUND` errors from the API |
 | `web/app/error.tsx` | Any other error while a page renders (gets `{ error, retry }`) |
-| `web/app/loading.tsx` | Shown while a page's data loads |
+| `web/app/loading.tsx` | Shown while a page loads; when navigating, only if that takes over 100 ms |
 
 A page is a default export that gets `{ params, searchParams }`. Other files in
 `web/app/` (components, helpers) are ordinary modules. Set the browser title
@@ -862,7 +868,10 @@ isn't fetched again.
 **Navigation:** plain `<a href="/notes/1">` links navigate without a full page
 load. In code: `navigate("/notes/1")`, or `navigate("?q=milk", { replace: true })`
 to change only the search. Hooks: `usePathname()`, `useSearchParams()`,
-`useParams()`. `notFound()` shows the not-found page.
+`useParams()`. `notFound()` shows the not-found page. The URL changes at once;
+the old page stays on screen until the new one has its code and data, for at
+most 100 ms, then `loading.tsx` takes over. (After `navigate` in a mutation's
+`onSuccess` it takes over at once if the new page has to load.)
 
 **State in the URL.** Filters, search, tabs and pagination go in search params
 (`searchParams` prop, `navigate("?...")`), so they survive reloads and can be
@@ -1047,9 +1056,11 @@ CREATE TABLE people ( -- Someone with an account. @name(Person)
   builds the frontend into the binary, starts it on :3100 with its own database
   (`target/e2e/app.db`, reset each run) and runs them in headless Chromium; CI runs
   it too. Keep them few: one test per important user flow, using labels and
-  roles (`page.getByLabel("Title")`), not CSS classes. `app.spec.ts` checks any
-  app (loads without console errors, unknown URLs 404); `notes.spec.ts` walks
-  through the example. `just e2e notes` runs only matching files.
+  roles (`page.getByLabel("Title")`), not CSS classes. After a navigation, wait
+  for something only the new page shows, not just for the URL: the URL changes
+  first. `app.spec.ts` checks any app (loads without console errors, unknown
+  URLs 404); `notes.spec.ts` walks through the example. `just e2e notes` runs
+  only matching files.
 
 ## Running in production
 
@@ -1086,9 +1097,27 @@ Configuration (environment):
 | `WORKER_CONCURRENCY` | `8` | Concurrent jobs per process |
 | `MIGRATE_ON_START` | `true` | |
 | `REQUEST_TIMEOUT_SECS` | `30` | |
+| `SHUTDOWN_TIMEOUT_SECS` | `5` | How long requests in flight may take to finish after SIGTERM (see "Stopping") |
 | `CPU_THREADS` | cores − 1 | Size of the CPU pool |
 | `LOG_FORMAT` | `json` | `pretty` for development |
 | `RUST_LOG` | `info` | |
+
+**Stopping.** On SIGTERM or SIGINT the app stops accepting connections and
+jobs, closes idle connections and `/events` streams, and exits as soon as the
+work in progress is done, usually within 0.1 s. That work has a deadline, so a
+slow or stuck client can't hold up a deploy:
+
+- Requests: `SHUTDOWN_TIMEOUT_SECS` (5 s). After that the app exits without
+  them, and a transaction they have open is rolled back.
+- Running jobs: 30 s, at the same time. A job that is cut off runs again once
+  its lease expires (its `TIMEOUT` plus 30 s after it started).
+- Closing the database: 3 s, after both.
+
+Docker kills the process 10 s after SIGTERM, which the defaults for requests
+fit into. If requests or jobs that take longer must finish, raise
+`SHUTDOWN_TIMEOUT_SECS` (for requests) and give the container more time:
+`docker run --stop-timeout 40`, `stop_grace_period: 40s` in Compose, or your
+platform's setting.
 
 **Scaling.** One app = one process on one machine, with all state (including
 the job queue) in its database file. Scale up (more CPU, faster disk), not out:
