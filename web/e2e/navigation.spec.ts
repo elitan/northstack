@@ -35,8 +35,10 @@ test("a slow page shows loading.tsx after 100 ms and can be left again", async (
   });
 
   // The URL changes at once; the old page stays for the first 100 ms.
+  const requested = page.waitForRequest(/\/assets\/page-/);
   await page.getByRole("link", { name: "About", exact: true }).click();
   await expect(page).toHaveURL(/\/about$/);
+  await requested; // React is waiting for the page now
   await page.clock.runFor(90);
   await expect(notes(page)).toBeVisible();
   await expect(loading(page)).toHaveCount(0);
@@ -100,6 +102,7 @@ test("a page whose code failed to load works again after a retry or a new visit"
   await expect(about(page)).toBeVisible();
 
   await page.reload();
+  await expect(about(page)).toBeVisible(); // its code is in before the connection drops
   offline = true;
   await page.getByRole("link", { name: "Notes", exact: true }).click();
   await expect(failed).toBeVisible();
