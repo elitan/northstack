@@ -42,6 +42,8 @@ test("notes: create, count, filter, edit, delete", async ({ page }) => {
   await row.getByRole("link", { name: title }).click();
   await expect(page).toHaveURL(/\/notes\/[0-9a-f-]{36}$/);
   const url = page.url();
+  // The URL changes before the page does, and the list has a "Title" field too.
+  await expect(page.getByLabel("Title")).toHaveValue(title);
   await page.getByLabel("Title").fill(`${title} edited`);
   await page.getByLabel("Body").fill("one two three four five");
   await page.getByRole("button", { name: "Save" }).click();

@@ -27,6 +27,13 @@ version's section (`python3 scripts/release.py`).
 
   **Upgrade:** nothing to do.
 
+- Idle workers no longer read the whole jobs table on every poll after a
+  backlog. The check for ready jobs could switch to a full scan when SQLite's
+  statistics were saved while many jobs were waiting; with 300,000 finished
+  jobs that took about 70 ms per poll, and now takes under 0.1 ms.
+
+  **Upgrade:** nothing to do.
+
 - Deleting an organization or user no longer reads every session, invite and
   password-reset token while holding the write lock: a new framework migration
   (`00000000000011_northstack_fk_indexes.sql`) indexes
@@ -63,6 +70,51 @@ version's section (`python3 scripts/release.py`).
   download now fails after it started (the client sees an incomplete response)
   instead of answering `500`. Access rules, `Content-Disposition` and
   `Cache-Control` are unchanged.
+
+  **Upgrade:** nothing to do.
+
+- The embedded frontend is gzipped once per file instead of on every request,
+  and served from the binary without copying. Responses now have a
+  `Content-Length`, and an `ETag`, so `index.html` and other files outside
+  `assets/` answer `304 Not Modified` when the browser already has them. Fonts
+  (`woff`, `woff2`), video, audio and zip files are no longer gzipped: they are
+  compressed already.
+
+  **Upgrade:** nothing to do.
+
+- Live updates (`useRealtime`) keep the page updating however fast changes
+  arrive. Each `invalidate` used to cancel the refetch in flight and start a
+  new one, so when changes came faster than the round trip, no refetch ever
+  finished. Now, per query, a change is fetched at once, changes that arrive
+  close together share a refetch (at most one starts every 250 ms), and a
+  refetch in flight isn't cancelled for a new change (unless it hangs for 10 s)
+  but followed by one more, so the page ends with the final data.
+
+  **Upgrade:** nothing to do.
+
+- Pages open as soon as their code and data are there. Before, every page that
+  had to load anything showed `loading.tsx` for at least 300 ms, also on the
+  first page load. Now the old page stays for up to 100 ms and `loading.tsx`
+  only shows after that. The new page scrolls to the top when it appears, not
+  before. In that time the old page still runs: a timer in it that calls
+  `navigate("?...")` changes the new page's URL.
+
+  **Upgrade:** in `web/e2e/*.spec.ts`, find every click or `navigate` after
+  which the test only waits for the URL (`toHaveURL`) or for `loading.tsx`, and
+  wait for something only the new page shows before using the page. The URL now
+  changes up to 100 ms before the page does, so a test could fill in a field on
+  the old page. In the example's `notes.spec.ts`, add
+  `await expect(page.getByLabel("Title")).toHaveValue(title);` after
+  `const url = page.url();`. Nothing else to do.
+
+- A page whose code failed to load (a dropped connection) loads again on "Try
+  again" or the next visit. Before, it stayed broken until a full reload.
+
+  **Upgrade:** nothing to do.
+
+- Big RPC responses no longer block other requests while they are compressed:
+  from 32 KB they are gzipped on a blocking thread instead of a runtime thread.
+  Gzip is also about twice as fast for all big responses.
 
   **Upgrade:** nothing to do.
 
