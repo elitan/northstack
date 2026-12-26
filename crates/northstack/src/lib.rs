@@ -16,6 +16,7 @@ pub mod admin;
 pub mod app;
 pub mod auth;
 pub mod backup;
+mod cleanup;
 pub mod cli;
 pub mod codegen;
 mod compress;
