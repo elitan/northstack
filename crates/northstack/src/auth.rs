@@ -26,6 +26,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
+use tokio_util::sync::CancellationToken;
 use ts_rs::TS;
 use uuid::Uuid;
 
@@ -744,29 +745,20 @@ async fn delete_session(pool: &SqlitePool, token_hash: &[u8]) -> sqlx::Result<()
 
 /// Delete expired sessions, invites, and verifications. Called periodically by
 /// the worker cleanup loop.
-pub(crate) async fn cleanup_expired(pool: &SqlitePool) -> sqlx::Result<u64> {
-    let sessions = sqlx::query(
-        "DELETE FROM northstack_sessions
-         WHERE expires_at <= strftime('%Y-%m-%dT%H:%M:%f+00:00')",
-    )
-    .execute(pool)
-    .await?
-    .rows_affected();
-    let invites = sqlx::query(
-        "DELETE FROM northstack_org_invites
-         WHERE expires_at <= strftime('%Y-%m-%dT%H:%M:%f+00:00')",
-    )
-    .execute(pool)
-    .await?
-    .rows_affected();
-    let verifications = sqlx::query(
-        "DELETE FROM northstack_verifications
-         WHERE expires_at <= strftime('%Y-%m-%dT%H:%M:%f+00:00')",
-    )
-    .execute(pool)
-    .await?
-    .rows_affected();
-    Ok(sessions + invites + verifications)
+pub(crate) async fn cleanup_expired(
+    pool: &SqlitePool,
+    stop: &CancellationToken,
+) -> sqlx::Result<u64> {
+    let expired = format!("expires_at <= {}", crate::db::NOW);
+    let mut deleted = 0;
+    for table in [
+        "northstack_sessions",
+        "northstack_org_invites",
+        "northstack_verifications",
+    ] {
+        deleted += crate::cleanup::delete_in_batches(pool, table, &expired, stop).await?;
+    }
+    Ok(deleted)
 }
 
 // --- password & token crypto -------------------------------------------------

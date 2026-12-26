@@ -28,6 +28,8 @@ use sqlx::{SqliteExecutor, SqlitePool};
 use tokio::sync::{Notify, Semaphore};
 use tokio_util::sync::CancellationToken;
 
+use crate::cleanup::{ago, delete_in_batches};
+
 /// A background job. Implement this on a serializable struct.
 ///
 /// ```ignore
@@ -293,12 +295,16 @@ struct ClaimedJob {
     timeout_secs: i32,
 }
 
-/// Is any job ready? Stops at the first one, so it is cheap at any backlog.
+/// Is any job ready? Two lookups, each in its own index, so it is cheap at any
+/// backlog. As one `OR`, SQLite reads the whole table instead when its
+/// statistics date from a backlog, also for every idle poll after it.
 const READY: &str = r#"
     SELECT EXISTS (
         SELECT 1 FROM northstack_jobs
-        WHERE (status = 'queued' AND run_at <= strftime('%Y-%m-%dT%H:%M:%f+00:00'))
-           OR (status = 'running' AND locked_until < strftime('%Y-%m-%dT%H:%M:%f+00:00'))
+        WHERE status = 'queued' AND run_at <= strftime('%Y-%m-%dT%H:%M:%f+00:00')
+    ) OR EXISTS (
+        SELECT 1 FROM northstack_jobs
+        WHERE status = 'running' AND locked_until < strftime('%Y-%m-%dT%H:%M:%f+00:00')
     )
 "#;
 
@@ -507,33 +513,30 @@ async fn cleanup_loop(pool: SqlitePool, retention: Duration, shutdown: Cancellat
     let mut tick = tokio::time::interval(Duration::from_secs(3600));
     loop {
         tokio::select! {
-            _ = tick.tick() => {}
+            _ = tick.tick() => cleanup(&pool, retention, &shutdown).await,
             _ = shutdown.cancelled() => return,
         }
-        let res = sqlx::query(
-            "DELETE FROM northstack_jobs WHERE status = 'done'
-               AND finished_at < strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-' || $1 || ' seconds')",
-        )
-        .bind(retention.as_secs() as i64)
-        .execute(&pool)
-        .await;
-        match res {
-            Ok(r) if r.rows_affected() > 0 => {
-                tracing::info!(deleted = r.rows_affected(), "cleaned up finished jobs")
-            }
-            Ok(_) => {}
-            Err(e) => tracing::warn!(error = %e, "job cleanup failed"),
-        }
-        match crate::auth::cleanup_expired(&pool).await {
-            Ok(n) if n > 0 => tracing::info!(deleted = n, "cleaned up expired sessions"),
-            Ok(_) => {}
-            Err(e) => tracing::warn!(error = %e, "session cleanup failed"),
-        }
-        match crate::mail::cleanup_old(&pool, retention).await {
-            Ok(n) if n > 0 => tracing::info!(deleted = n, "cleaned up old captured emails"),
-            Ok(_) => {}
-            Err(e) => tracing::warn!(error = %e, "email cleanup failed"),
-        }
+    }
+}
+
+/// Delete everything that is expired or past `retention`. The token is passed
+/// on (not selected on) so a batch in progress commits before we stop.
+pub(crate) async fn cleanup(pool: &SqlitePool, retention: Duration, shutdown: &CancellationToken) {
+    let finished = format!("status = 'done' AND finished_at < {}", ago(retention));
+    match delete_in_batches(pool, "northstack_jobs", &finished, shutdown).await {
+        Ok(n) if n > 0 => tracing::info!(deleted = n, "cleaned up finished jobs"),
+        Ok(_) => {}
+        Err(e) => tracing::warn!(error = %e, "job cleanup failed"),
+    }
+    match crate::auth::cleanup_expired(pool, shutdown).await {
+        Ok(n) if n > 0 => tracing::info!(deleted = n, "cleaned up expired sessions"),
+        Ok(_) => {}
+        Err(e) => tracing::warn!(error = %e, "session cleanup failed"),
+    }
+    match crate::mail::cleanup_old(pool, retention, shutdown).await {
+        Ok(n) if n > 0 => tracing::info!(deleted = n, "cleaned up old captured emails"),
+        Ok(_) => {}
+        Err(e) => tracing::warn!(error = %e, "email cleanup failed"),
     }
 }
 
@@ -604,20 +607,26 @@ mod tests {
         for id in 0..200 {
             add(&db, id, 1000 - id, (id % 2 == 0).then_some(10)).await;
         }
+        let url = format!("sqlite:{}", db.connect_options().get_filename().display());
         for analyzed in [false, true] {
             if analyzed {
                 sqlx::query("ANALYZE").execute(&*db).await.unwrap();
             }
-            let claim = plan(&db, CLAIM).await;
+            // A connection reads the statistics when it opens; one that is
+            // already open may still plan without them.
+            let new = crate::db::connect(&url, 1).await.unwrap();
+            let claim = plan(&new, CLAIM).await;
+            let ready = plan(&new, READY).await;
+            new.close().await;
             for index in ["northstack_jobs_ready", "northstack_jobs_expired"] {
                 assert!(claim.contains(index), "{index} unused:\n{claim}");
+                assert!(ready.contains(index), "{index} unused:\n{ready}");
             }
             assert!(!claim.contains("MULTI-INDEX OR"), "{claim}");
             assert!(!claim.contains("SCAN northstack_jobs"), "{claim}");
             // The one sort is the last step's, over at most two LIMITs of rows.
             assert_eq!(claim.matches("TEMP B-TREE").count(), 1, "{claim}");
 
-            let ready = plan(&db, READY).await;
             assert!(!ready.contains("SCAN northstack_jobs"), "{ready}");
             assert!(!ready.contains("TEMP B-TREE"), "{ready}");
         }
