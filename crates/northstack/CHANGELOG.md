@@ -11,11 +11,8 @@ version's section (`python3 scripts/release.py`).
 ## Unreleased
 
 - Big RPC responses no longer block other requests while they are compressed:
-  from 32 KB they are compressed on a blocking thread instead of a runtime
-  thread. Browsers that accept it now get zstd instead of gzip (a fraction of
-  the CPU time, about the same size), and gzip itself is about twice as fast.
-  Responses under 256 bytes are sent uncompressed. A client that calls
-  `/rpc/*` and sends `Accept-Encoding: zstd` itself must be able to decode it.
+  from 32 KB they are gzipped on a blocking thread instead of a runtime thread.
+  Gzip is also about twice as fast for all big responses.
 
   **Upgrade:** nothing to do.
 
