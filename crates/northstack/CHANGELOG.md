@@ -125,7 +125,8 @@ version's section (`python3 scripts/release.py`).
 
   **Upgrade:** nothing to do. The migration runs on the first start (or with
   `app migrate`): a few seconds with 1M users and 1M files, well under a second
-  with 100,000. The advice for big databases in the entry above applies here too.
+  with 100,000. For big databases, follow the advice in the entry on deleting an
+  organization or user: this migration needs the same care.
 
 ## 0.4.0
 
