@@ -43,6 +43,15 @@ version's section (`python3 scripts/release.py`).
   separately, run `app migrate` to completion first, or the second one exits
   with "database is locked" and has to be restarted.
 
+- Fixed: with S3 storage, only the first 1,000 stored files were listed. With
+  more files than that under the backup prefix, `app restore --latest` could
+  restore an old backup instead of the newest, and `BACKUP_KEEP` could leave
+  too many. `Storage::list` now returns every file.
+
+  **Upgrade:** nothing to do. If you used `app restore --latest` with more than
+  1,000 backups in S3, check that you got the newest one. The next backup
+  deletes the old ones beyond `BACKUP_KEEP` that were missed before.
+
 ## 0.4.0
 
 - Built-in realtime server push via Server-Sent Events (`App::realtime(Realtime::new())`):
