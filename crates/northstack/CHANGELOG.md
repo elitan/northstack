@@ -10,6 +10,16 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Deleting expired rows no longer blocks the app. The hourly cleanup (also run
+  at startup) of finished jobs, expired sessions, invites, verifications and
+  old emails, and `/_admin`'s job purge, deleted everything in one statement:
+  with a million rows, other writes waited for seconds or failed. They now
+  delete small batches with pauses in between and stop on shutdown. A large
+  cleanup or purge takes longer in total; a purge that outlives the request
+  timeout keeps running and is still in the audit log.
+
+  **Upgrade:** nothing to do.
+
 ## 0.4.0
 
 - Built-in realtime server push via Server-Sent Events (`App::realtime(Realtime::new())`):
