@@ -123,6 +123,18 @@ pub(crate) struct Procedure<S> {
     pub(crate) ts: TsInfo,
 }
 
+impl<S> Procedure<S> {
+    /// Run the procedure. If the future is dropped, a query's running SQL is
+    /// interrupted; a mutation's never is.
+    async fn call(&self, ctx: Ctx<S>, body: Bytes) -> Result<Vec<u8>, RpcError> {
+        let run = (self.handler)(ctx, body);
+        match self.kind {
+            Kind::Query => crate::cancel::query(run).await,
+            Kind::Mutation => crate::cancel::never(run).await,
+        }
+    }
+}
+
 /// A collection of procedures. Build one per feature and [`Rpc::merge`] them.
 #[derive(Clone)]
 pub struct Rpc<S> {
@@ -142,7 +154,9 @@ impl<S: Clone + Send + Sync + 'static> Rpc<S> {
         Self::default()
     }
 
-    /// Register a read-only procedure.
+    /// Register a read-only procedure. When its request is dropped (the client
+    /// disconnected, or the request timed out), the SQL it is running is
+    /// interrupted, so an abandoned slow query doesn't occupy a connection.
     pub fn query<I, O, F, Fut>(self, name: &'static str, f: F) -> Self
     where
         I: DeserializeOwned + TS + Send + 'static,
@@ -233,15 +247,12 @@ impl<S: Clone + Send + Sync + 'static> Rpc<S> {
         let (parts, _) = axum::http::Request::new(()).into_parts();
         let body = Bytes::from(serde_json::to_vec(&input).map_err(RpcError::internal)?);
         let response_headers = Arc::new(Mutex::new(HeaderMap::new()));
-        let out = (proc_.handler)(
-            Ctx {
-                state,
-                parts,
-                response_headers,
-            },
-            body,
-        )
-        .await?;
+        let ctx = Ctx {
+            state,
+            parts,
+            response_headers,
+        };
+        let out = proc_.call(ctx, body).await?;
         serde_json::from_slice(&out).map_err(RpcError::internal)
     }
 }
@@ -264,7 +275,7 @@ async fn dispatch<S: Clone + Send + Sync + 'static>(
     let response_headers = Arc::new(Mutex::new(HeaderMap::new()));
     let span = tracing::info_span!("rpc", procedure = %name, kind = proc_.kind.as_str());
     let result = tracing::Instrument::instrument(
-        (proc_.handler)(
+        proc_.call(
             Ctx {
                 state,
                 parts,

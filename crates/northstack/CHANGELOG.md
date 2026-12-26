@@ -10,6 +10,16 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- When a `.query` procedure's request is dropped (the browser aborted it, the
+  client disconnected) or hits `REQUEST_TIMEOUT_SECS`, the SQL it is running is
+  now interrupted. Before, SQLite ran the statement to its end and the
+  connection couldn't be reused until then, so a few abandoned slow searches
+  blocked every request. Mutations, jobs, spawned tasks and `db::begin`
+  transactions are never interrupted. Applies to pools opened with
+  `northstack::db::connect` (the one your app gets).
+
+  **Upgrade:** nothing to do.
+
 ## 0.4.0
 
 - Built-in realtime server push via Server-Sent Events (`App::realtime(Realtime::new())`):

@@ -506,6 +506,10 @@ pub async fn name(ctx: Ctx<AppState>, input: In) -> RpcResult<Out>
   `#[serde(rename_all = "camelCase")]`. Optional input fields use
   `#[serde(default)] #[ts(optional)] pub field: Option<T>`. Ids are `Uuid`
   (a `string` in TypeScript). Invalid JSON is a `BAD_REQUEST`.
+- When the client disconnects or the request times out, the procedure stops at
+  its next `.await`. In a `.query`, the SQL it is running is interrupted too, so
+  abandoned slow reads don't occupy connections. Writes belong in a `.mutation`,
+  whose running SQL statement always completes.
 - `ctx.state` is your `AppState`. `ctx.header("name")` reads a request header.
   `ctx.user()` / `ctx.require_user()` and `ctx.org()` / `ctx.require_org()`
   read the authenticated user and active organization when [Authentication and

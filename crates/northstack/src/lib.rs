@@ -16,6 +16,7 @@ pub mod admin;
 pub mod app;
 pub mod auth;
 pub mod backup;
+mod cancel;
 pub mod cli;
 pub mod codegen;
 pub mod cpu;

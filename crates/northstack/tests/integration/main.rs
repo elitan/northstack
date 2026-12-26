@@ -6,6 +6,7 @@
 mod admin;
 mod auth;
 mod backup;
+mod cancel;
 mod codegen;
 mod db;
 mod files;

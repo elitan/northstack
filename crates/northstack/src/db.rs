@@ -58,7 +58,7 @@ pub async fn connect(url: &str, max_connections: u32) -> anyhow::Result<SqlitePo
         std::fs::create_dir_all(dir)
             .map_err(|e| anyhow::anyhow!("creating database directory {}: {e}", dir.display()))?;
     }
-    SqlitePoolOptions::new()
+    crate::cancel::install(SqlitePoolOptions::new())
         .max_connections(max_connections.max(1))
         .acquire_timeout(Duration::from_secs(10))
         .connect_with(options)
@@ -82,7 +82,7 @@ fn is_memory(url: &str) -> bool {
 /// tx.commit().await?;
 /// ```
 pub async fn begin(pool: &SqlitePool) -> sqlx::Result<Transaction<'static, Sqlite>> {
-    pool.begin_with("BEGIN IMMEDIATE").await
+    crate::cancel::never(pool.begin_with("BEGIN IMMEDIATE")).await
 }
 
 /// The file behind a `DATABASE_URL`, for messages and `db-reset`. An error
