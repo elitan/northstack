@@ -669,6 +669,10 @@ if let Some(rt) = ctx.realtime() {
   otherwise) and automatically scopes delivery to the session's user and active
   org. Call `Realtime::new().allow_anonymous()` if logged-out visitors should
   also receive global (`invalidate` / `publish`) events.
+- **Many changes:** invalidate after every write; browsers keep up. Per query, a
+  change refetches at once, changes that arrive close together share a refetch
+  (at most one starts every 250 ms), and none is cancelled for a newer change,
+  so the page keeps updating and ends with the final data.
 - **Reliability:** `GET /events` disables gzip compression and proxy buffering
   (`X-Accel-Buffering: no`), sends periodic SSE keepalives (`Realtime::keepalive`,
   default 15 s), closes open streams cleanly on SIGTERM/SIGINT, and automatically
@@ -800,7 +804,9 @@ For endpoints that aren't RPC (webhooks, file downloads), add a plain axum
 router in `server/src/lib.rs`: `.routes(axum::Router::new().route("/webhooks/x", post(handler)))`.
 Built-in routes: `POST /rpc/{name}`, `GET /healthz` (liveness), `GET /readyz`
 (database reachable). Everything else serves the embedded frontend, with
-`index.html` as the fallback for client-side routes.
+`index.html` as the fallback for client-side routes. Files are gzipped once,
+when first requested, and files under `assets/` are cached by the browser for a
+year; the rest are revalidated with an `ETag`.
 
 ## Frontend reference
 

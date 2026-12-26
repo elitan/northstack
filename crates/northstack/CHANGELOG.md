@@ -10,10 +10,27 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Deleting expired rows no longer blocks the app. The hourly cleanup (also run
+  at startup) of finished jobs, expired sessions, invites, verifications and
+  old emails, and `/_admin`'s job purge, deleted everything in one statement:
+  with a million rows, other writes waited for seconds or failed. They now
+  delete small batches with pauses in between and stop on shutdown. A large
+  cleanup or purge takes longer in total; a purge that outlives the request
+  timeout keeps running and is still in the audit log.
+
+  **Upgrade:** nothing to do.
+
 - Claiming background jobs no longer slows down as the queue grows. Each claim
   used to read and sort every ready job while holding the database's write
   lock, so a large backlog drained slowly and delayed the app's own writes. It
   now reads only the few jobs it takes. Jobs still start in `run_at` order.
+
+  **Upgrade:** nothing to do.
+
+- Idle workers no longer read the whole jobs table on every poll after a
+  backlog. The check for ready jobs could switch to a full scan when SQLite's
+  statistics were saved while many jobs were waiting; with 300,000 finished
+  jobs that took about 70 ms per poll, and now takes under 0.1 ms.
 
   **Upgrade:** nothing to do.
 
@@ -32,6 +49,34 @@ version's section (`python3 scripts/release.py`).
   running wait and fail after 5 s. If you start `app serve` and `app worker`
   separately, run `app migrate` to completion first, or the second one exits
   with "database is locked" and has to be restarted.
+
+- Fixed: with S3 storage, only the first 1,000 stored files were listed. With
+  more files than that under the backup prefix, `app restore --latest` could
+  restore an old backup instead of the newest, and `BACKUP_KEEP` could leave
+  too many. `Storage::list` now returns every file.
+
+  **Upgrade:** nothing to do. If you used `app restore --latest` with more than
+  1,000 backups in S3, check that you got the newest one. The next backup
+  deletes the old ones beyond `BACKUP_KEEP` that were missed before.
+
+- The embedded frontend is gzipped once per file instead of on every request,
+  and served from the binary without copying. Responses now have a
+  `Content-Length`, and an `ETag`, so `index.html` and other files outside
+  `assets/` answer `304 Not Modified` when the browser already has them. Fonts
+  (`woff`, `woff2`), video, audio and zip files are no longer gzipped: they are
+  compressed already.
+
+  **Upgrade:** nothing to do.
+
+- Live updates (`useRealtime`) keep the page updating however fast changes
+  arrive. Each `invalidate` used to cancel the refetch in flight and start a
+  new one, so when changes came faster than the round trip, no refetch ever
+  finished. Now, per query, a change is fetched at once, changes that arrive
+  close together share a refetch (at most one starts every 250 ms), and a
+  refetch in flight isn't cancelled for a new change (unless it hangs for 10 s)
+  but followed by one more, so the page ends with the final data.
+
+  **Upgrade:** nothing to do.
 
 - Pages open as soon as their code and data are there. Before, every page that
   had to load anything showed `loading.tsx` for at least 300 ms, also on the
