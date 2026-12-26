@@ -242,7 +242,7 @@ test("a hidden page keeps refetching", async ({ app }) => {
   await app.shows(1);
 });
 
-test("a refetch that hangs while changes wait is restarted, later each time", async ({ app }) => {
+test("a refetch that hangs while changes wait is restarted", async ({ app }) => {
   await app.change();
   await app.wait(1);
   await app.wait(60_000);
@@ -250,19 +250,34 @@ test("a refetch that hangs while changes wait is restarted, later each time", as
   await app.answer();
   await app.wait(250);
 
+  // The second hang, long after the first, doesn't have to wait longer.
+  for (const hang of [1, 2]) {
+    const before = await app.requests();
+    await app.change();
+    await app.wait(1);
+    await app.change();
+    await app.wait(9_900);
+    expect(await app.requests()).toEqual({ list: before.list + 1, stats: before.stats + 1, aborted: before.aborted });
+    await app.wait(200);
+    expect(await app.requests()).toEqual({ list: before.list + 2, stats: before.stats + 2, aborted: before.aborted + 2 });
+    await app.answer();
+    await app.shows(1 + 2 * hang);
+    await app.wait(250);
+  }
+});
+
+test("refetches that hang in a row get more time each, up to a minute", async ({ app }) => {
   await app.change();
   await app.wait(1);
-  await app.change();
-  await app.wait(9_900);
-  expect(await app.requests()).toEqual({ list: 2, stats: 2, aborted: 0 });
-  await app.wait(200);
-  expect(await app.requests()).toEqual({ list: 3, stats: 3, aborted: 2 });
-
-  await app.change();
-  await app.wait(19_000);
-  expect(await app.requests()).toEqual({ list: 3, stats: 3, aborted: 2 });
+  let sent = 1;
+  for (const limit of [10_000, 20_000, 40_000, 60_000, 60_000]) {
+    await app.change();
+    await app.wait(limit - 1_000);
+    expect(await app.requests()).toEqual({ list: sent, stats: sent, aborted: 2 * (sent - 1) });
+    await app.wait(1_100);
+    sent += 1;
+    expect(await app.requests()).toEqual({ list: sent, stats: sent, aborted: 2 * (sent - 1) });
+  }
   await app.answer();
-  await app.wait(250);
-  await app.answer();
-  await app.shows(4);
+  await app.shows(6);
 });
