@@ -18,7 +18,10 @@ use sqlx::migrate::Migrator;
 use tokio::sync::mpsc;
 
 static NONE: Migrator = Migrator::DEFAULT;
-const REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
+/// As in production. Tests that need it to pass move the clock instead.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Fails a test that hangs; how long things take never decides a result.
+const HANGS: Duration = Duration::from_secs(120);
 
 type Chunk = Result<Bytes, std::io::Error>;
 /// Announced length and the chunks to send.
@@ -338,26 +341,31 @@ async fn only_text_is_gzipped() {
 }
 
 /// The client gets data while S3 is still sending, and a download may take
-/// longer than the request timeout.
+/// longer than the request timeout (30 s) and than other S3 requests (60 s).
 #[tokio::test]
-async fn streams_from_s3_past_the_request_timeout() {
+async fn streams_from_s3_for_as_long_as_it_takes() {
     let server = Server::new(true).await;
     let (url, s3) = server.put_scripted(30_000, "video/mp4").await;
     s3.send(chunk(10_000)).await.unwrap();
     // Without streaming this never returns: S3 has sent only a third.
-    let mut res = tokio::time::timeout(Duration::from_secs(20), reqwest::get(&url))
+    let mut res = tokio::time::timeout(HANGS, reqwest::get(&url))
         .await
         .expect("response starts before S3 is done")
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
-    let mut got = res.chunk().await.unwrap().unwrap().len();
-    for _ in 0..2 {
-        tokio::time::sleep(REQUEST_TIMEOUT).await;
-        s3.send(chunk(10_000)).await.unwrap();
+    let mut got = 0;
+    for sent in [10_000, 20_000, 30_000] {
+        while got < sent {
+            got += res.chunk().await.unwrap().expect("more data").len();
+        }
+        if sent < 30_000 {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(45)).await;
+            tokio::time::resume();
+            s3.send(chunk(10_000)).await.unwrap();
+        }
     }
-    while let Some(bytes) = res.chunk().await.unwrap() {
-        got += bytes.len();
-    }
+    assert!(res.chunk().await.unwrap().is_none());
     assert_eq!(got, 30_000);
 }
 
@@ -394,7 +402,7 @@ async fn a_client_that_leaves_stops_the_s3_read() {
     res.chunk().await.unwrap().unwrap();
     drop(res);
     // The server notices even though S3 has nothing new to send.
-    tokio::time::timeout(Duration::from_secs(20), s3.closed())
+    tokio::time::timeout(HANGS, s3.closed())
         .await
         .expect("the S3 connection is closed");
 }

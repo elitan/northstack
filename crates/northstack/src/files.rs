@@ -21,7 +21,11 @@
 //! downloads are private by default (checked against login / org membership)
 //! unless the file was uploaded with `public=true`.
 
+use std::pin::Pin;
+use std::task::{Context, Poll, ready};
+
 use axum::Json;
+use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::header::{
     ACCEPT_ENCODING, ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH,
@@ -31,6 +35,7 @@ use axum::http::header::{
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
+use futures_core::Stream;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use ts_rs::TS;
@@ -408,12 +413,48 @@ async fn download_http(
             }
             status = StatusCode::PARTIAL_CONTENT;
         }
-        (status, headers, obj.body).into_response()
+        let body = if gzip {
+            Body::from_stream(Yielding::new(obj.body.into_data_stream()))
+        } else {
+            obj.body
+        };
+        (status, headers, body).into_response()
     };
     if !gzip {
         res.extensions_mut().insert(NoGzip);
     }
     res
+}
+
+/// Lets other tasks run after every chunk. Gzipping takes milliseconds per
+/// chunk, and while the next one is ready the connection would just carry on
+/// and keep other requests off this thread.
+struct Yielding<S> {
+    chunks: S,
+    yield_next: bool,
+}
+
+impl<S> Yielding<S> {
+    fn new(chunks: S) -> Self {
+        Self {
+            chunks,
+            yield_next: false,
+        }
+    }
+}
+
+impl<S: Stream + Unpin> Stream for Yielding<S> {
+    type Item = S::Item;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<S::Item>> {
+        if std::mem::take(&mut self.yield_next) {
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+        let chunk = ready!(Pin::new(&mut self.chunks).poll_next(cx));
+        self.yield_next = chunk.is_some();
+        Poll::Ready(chunk)
+    }
 }
 
 async fn delete_http(
@@ -612,6 +653,48 @@ mod tests {
         ] {
             assert_eq!(parse_range(raw), want, "{raw}");
         }
+    }
+
+    #[tokio::test]
+    async fn yielding_pauses_after_every_chunk_and_keeps_them_all() {
+        struct Ready(u32);
+        impl Stream for Ready {
+            type Item = u32;
+            fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<u32>> {
+                self.0 += 1;
+                Poll::Ready((self.0 <= 3).then_some(self.0))
+            }
+        }
+        let mut stream = Yielding::new(Ready(0));
+        let mut polls = Vec::new();
+        std::future::poll_fn(|cx| {
+            let next = Pin::new(&mut stream).poll_next(cx);
+            polls.push(next);
+            match next {
+                Poll::Ready(None) => Poll::Ready(()),
+                Poll::Ready(Some(_)) => {
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                }
+                // Only continues if the stream asked to be polled again.
+                Poll::Pending => Poll::Pending,
+            }
+        })
+        .await;
+        let some = |n| Poll::Ready(Some(n));
+        let wait = Poll::Pending;
+        assert_eq!(
+            polls,
+            [
+                some(1),
+                wait,
+                some(2),
+                wait,
+                some(3),
+                wait,
+                Poll::Ready(None)
+            ]
+        );
     }
 
     #[test]
