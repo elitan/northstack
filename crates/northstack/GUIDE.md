@@ -825,7 +825,7 @@ A client-rendered React app. Everything comes from one import:
 | `web/app/layout.tsx` | Wraps every page below its folder; layouts nest |
 | `web/app/not-found.tsx` | Unknown URLs, `notFound()`, and `NOT_FOUND` errors from the API |
 | `web/app/error.tsx` | Any other error while a page renders (gets `{ error, retry }`) |
-| `web/app/loading.tsx` | Shown while a page's data loads |
+| `web/app/loading.tsx` | Shown while a page loads; when navigating, only if that takes over 100 ms |
 
 A page is a default export that gets `{ params, searchParams }`. Other files in
 `web/app/` (components, helpers) are ordinary modules. Set the browser title
@@ -866,7 +866,10 @@ isn't fetched again.
 **Navigation:** plain `<a href="/notes/1">` links navigate without a full page
 load. In code: `navigate("/notes/1")`, or `navigate("?q=milk", { replace: true })`
 to change only the search. Hooks: `usePathname()`, `useSearchParams()`,
-`useParams()`. `notFound()` shows the not-found page.
+`useParams()`. `notFound()` shows the not-found page. The URL changes at once;
+the old page stays on screen until the new one has its code and data, for at
+most 100 ms, then `loading.tsx` takes over. (After `navigate` in a mutation's
+`onSuccess` it takes over at once if the new page has to load.)
 
 **State in the URL.** Filters, search, tabs and pagination go in search params
 (`searchParams` prop, `navigate("?...")`), so they survive reloads and can be
@@ -1051,9 +1054,11 @@ CREATE TABLE people ( -- Someone with an account. @name(Person)
   builds the frontend into the binary, starts it on :3100 with its own database
   (`target/e2e/app.db`, reset each run) and runs them in headless Chromium; CI runs
   it too. Keep them few: one test per important user flow, using labels and
-  roles (`page.getByLabel("Title")`), not CSS classes. `app.spec.ts` checks any
-  app (loads without console errors, unknown URLs 404); `notes.spec.ts` walks
-  through the example. `just e2e notes` runs only matching files.
+  roles (`page.getByLabel("Title")`), not CSS classes. After a navigation, wait
+  for something only the new page shows, not just for the URL: the URL changes
+  first. `app.spec.ts` checks any app (loads without console errors, unknown
+  URLs 404); `notes.spec.ts` walks through the example. `just e2e notes` runs
+  only matching files.
 
 ## Running in production
 

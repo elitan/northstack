@@ -78,6 +78,26 @@ version's section (`python3 scripts/release.py`).
 
   **Upgrade:** nothing to do.
 
+- Pages open as soon as their code and data are there. Before, every page that
+  had to load anything showed `loading.tsx` for at least 300 ms, also on the
+  first page load. Now the old page stays for up to 100 ms and `loading.tsx`
+  only shows after that. The new page scrolls to the top when it appears, not
+  before. In that time the old page still runs: a timer in it that calls
+  `navigate("?...")` changes the new page's URL.
+
+  **Upgrade:** in `web/e2e/*.spec.ts`, find every click or `navigate` after
+  which the test only waits for the URL (`toHaveURL`) or for `loading.tsx`, and
+  wait for something only the new page shows before using the page. The URL now
+  changes up to 100 ms before the page does, so a test could fill in a field on
+  the old page. In the example's `notes.spec.ts`, add
+  `await expect(page.getByLabel("Title")).toHaveValue(title);` after
+  `const url = page.url();`. Nothing else to do.
+
+- A page whose code failed to load (a dropped connection) loads again on "Try
+  again" or the next visit. Before, it stayed broken until a full reload.
+
+  **Upgrade:** nothing to do.
+
 ## 0.4.0
 
 - Built-in realtime server push via Server-Sent Events (`App::realtime(Realtime::new())`):
