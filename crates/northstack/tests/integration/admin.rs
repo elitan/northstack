@@ -10,6 +10,8 @@ use northstack::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::migrate::Migrator;
+use sqlx::sqlite::{SqliteOperation, SqlitePoolOptions};
+use tokio_util::sync::CancellationToken;
 
 static NONE: Migrator = Migrator::DEFAULT;
 
@@ -892,4 +894,91 @@ async fn admin_lists_match_plain_sorts() {
             .collect();
         assert_eq!(ids, expected, "{path}");
     }
+}
+
+async fn add_done_jobs(pool: &sqlx::SqlitePool, n: i64) {
+    sqlx::query(
+        "WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < $1)
+         INSERT INTO northstack_jobs (kind, payload, status, max_attempts, timeout_secs, finished_at)
+         SELECT 'demo.job', '{}', 'done', 5, 300, strftime('%Y-%m-%dT%H:%M:%f+00:00') FROM s",
+    )
+    .bind(n)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A large purge pauses between batches, so it can take longer than a request
+/// may. It must still finish and be in the audit log.
+#[tokio::test]
+async fn job_purge_outlives_the_request_timeout() {
+    let db = db(&NONE).await;
+    add_done_jobs(&db, 20_000).await;
+    let app = App::<()>::new().admin(Admin::default().token("tok"));
+    let router = app.router((), db.pool(), Duration::from_millis(50));
+    let admin = Client::new(router).with_header("authorization", "Bearer tok");
+
+    let purge = br#"{"status":"done"}"#.to_vec();
+    let (st, _) = admin.post_raw("/_admin/api/jobs/purge", purge).await;
+    assert_eq!(st, 408);
+
+    let audited = async {
+        loop {
+            let detail: Option<String> = sqlx::query_scalar(
+                "SELECT detail FROM northstack_admin_audit WHERE action = 'job.purge'",
+            )
+            .fetch_optional(&*db)
+            .await
+            .unwrap();
+            match detail {
+                Some(detail) => return detail,
+                None => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+    };
+    let detail = tokio::time::timeout(Duration::from_secs(60), audited).await;
+    assert_eq!(detail.unwrap(), "deleted 20000 done jobs");
+}
+
+#[tokio::test]
+async fn job_purge_stops_on_shutdown() {
+    let db = db(&NONE).await;
+    add_done_jobs(&db, 5_000).await;
+    // Shut down while the first batch is deleting, i.e. on its first row.
+    let shutdown = CancellationToken::new();
+    let on_delete = shutdown.clone();
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .after_connect(move |conn, _| {
+            let shutdown = on_delete.clone();
+            Box::pin(async move {
+                let mut conn = conn.lock_handle().await?;
+                conn.set_update_hook(move |change| {
+                    if change.operation == SqliteOperation::Delete {
+                        shutdown.cancel();
+                    }
+                });
+                Ok(())
+            })
+        })
+        .connect_with((*db.connect_options()).clone())
+        .await
+        .unwrap();
+    let app = App::<()>::new().admin(Admin::default().token("tok"));
+    let router = app.router_with_shutdown((), pool.clone(), Duration::from_secs(60), shutdown);
+    let admin = Client::new(router).with_header("authorization", "Bearer tok");
+
+    let purge = br#"{"status":"done"}"#.to_vec();
+    let (st, body) = admin.post_raw("/_admin/api/jobs/purge", purge).await;
+    assert_eq!(st, 200);
+    let deleted = serde_json::from_slice::<Value>(&body).unwrap()["deleted"]
+        .as_i64()
+        .unwrap();
+    assert!((1..=1_000).contains(&deleted), "deleted {deleted}");
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM northstack_jobs")
+        .fetch_one(&*db)
+        .await
+        .unwrap();
+    assert_eq!(left, 5_000 - deleted);
+    pool.close().await;
 }

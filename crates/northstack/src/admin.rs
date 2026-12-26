@@ -28,6 +28,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, SqlitePool, TypeInfo, ValueRef};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::auth::{
@@ -35,6 +36,7 @@ use crate::auth::{
     normalize_email, origin_allowed, request_host, sha256, should_set_secure, validate_password,
 };
 use crate::backup::{BackupConfig, BackupRecord};
+use crate::cleanup::delete_in_batches;
 use crate::cron::{Cron, CronEntryInfo};
 use crate::error::RpcError;
 use crate::files::Files;
@@ -128,6 +130,7 @@ struct AdminState {
     files: Option<Files>,
     config: Admin,
     started_at: std::time::Instant,
+    shutdown: CancellationToken,
 }
 
 pub(crate) fn router(
@@ -137,6 +140,7 @@ pub(crate) fn router(
     auth: Option<Auth>,
     files: Option<Files>,
     config: Admin,
+    shutdown: CancellationToken,
 ) -> axum::Router {
     let state = AdminState {
         pool,
@@ -146,6 +150,7 @@ pub(crate) fn router(
         files,
         config,
         started_at: std::time::Instant::now(),
+        shutdown,
     };
     axum::Router::new()
         .route("/_admin", axum::routing::get(ui))
@@ -623,26 +628,30 @@ async fn purge_jobs(
     Json(input): Json<PurgeJobsInput>,
 ) -> Result<Json<serde_json::Value>, RpcError> {
     let actor = check_auth(&st, &headers, &extensions, true)?;
-    let status = input.status.trim();
-    if status != "done" && status != "dead" {
-        return Err(RpcError::bad_request("status must be 'done' or 'dead'"));
-    }
-    let res = sqlx::query("DELETE FROM northstack_jobs WHERE status = $1")
-        .bind(status)
-        .execute(&st.pool)
-        .await?;
-    if res.rows_affected() > 0 {
-        record_audit(
-            &st.pool,
-            &actor,
-            "job.purge",
-            "job",
-            status,
-            &format!("deleted {} {status} jobs", res.rows_affected()),
-        )
-        .await;
-    }
-    Ok(Json(serde_json::json!({ "deleted": res.rows_affected() })))
+    let (status, filter) = match input.status.trim() {
+        "done" => ("done", "status = 'done'"),
+        "dead" => ("dead", "status = 'dead'"),
+        _ => return Err(RpcError::bad_request("status must be 'done' or 'dead'")),
+    };
+    // In its own task: a large purge can outlive the request timeout, and must
+    // still finish and be audited.
+    let purge = tokio::spawn(async move {
+        let deleted = delete_in_batches(&st.pool, "northstack_jobs", filter, &st.shutdown).await?;
+        if deleted > 0 {
+            record_audit(
+                &st.pool,
+                &actor,
+                "job.purge",
+                "job",
+                status,
+                &format!("deleted {deleted} {status} jobs"),
+            )
+            .await;
+        }
+        Ok::<_, RpcError>(deleted)
+    });
+    let deleted = purge.await.map_err(RpcError::internal)??;
+    Ok(Json(serde_json::json!({ "deleted": deleted })))
 }
 
 async fn delete_job(

@@ -321,13 +321,8 @@ pub(crate) fn register_job<S: Clone + Send + Sync + 'static>(
 pub(crate) async fn cleanup_old(
     pool: &SqlitePool,
     retention: std::time::Duration,
+    stop: &tokio_util::sync::CancellationToken,
 ) -> sqlx::Result<u64> {
-    let res = sqlx::query(
-        "DELETE FROM northstack_emails
-         WHERE created_at < strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-' || $1 || ' seconds')",
-    )
-    .bind(retention.as_secs() as i64)
-    .execute(pool)
-    .await?;
-    Ok(res.rows_affected())
+    let old = format!("created_at < {}", crate::cleanup::ago(retention));
+    crate::cleanup::delete_in_batches(pool, "northstack_emails", &old, stop).await
 }
