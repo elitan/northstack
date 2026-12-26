@@ -59,20 +59,6 @@ version's section (`python3 scripts/release.py`).
   1,000 backups in S3, check that you got the newest one. The next backup
   deletes the old ones beyond `BACKUP_KEEP` that were missed before.
 
-- `GET /files/{id}` streams from local disk and S3 instead of reading the whole
-  file into memory first, so the download starts at once and memory no longer
-  grows with the file size. It answers `Range` requests (`206`/`416`,
-  `If-Range`), so seeking in a video or resuming a download only sends the part
-  that's needed, sends an `ETag` (`If-None-Match` gets a `304`), and `HEAD`
-  no longer reads the file. Only text formats (`text/*`, JSON, XML, CSV, ...)
-  are gzipped now; PDFs, videos, archives and unknown types are sent as they are,
-  with their `Content-Length`. If the storage connection breaks midway, the
-  download now fails after it started (the client sees an incomplete response)
-  instead of answering `500`. Access rules, `Content-Disposition` and
-  `Cache-Control` are unchanged.
-
-  **Upgrade:** nothing to do.
-
 - The embedded frontend is gzipped once per file instead of on every request,
   and served from the binary without copying. Responses now have a
   `Content-Length`, and an `ETag`, so `index.html` and other files outside
@@ -115,6 +101,52 @@ version's section (`python3 scripts/release.py`).
 - Big RPC responses no longer block other requests while they are compressed:
   from 32 KB they are gzipped on a blocking thread instead of a runtime thread.
   Gzip is also about twice as fast for all big responses.
+
+  **Upgrade:** nothing to do.
+
+- Shutdown has a deadline. After SIGTERM/SIGINT, requests in flight get
+  `SHUTDOWN_TIMEOUT_SECS` (new, default `5`) to finish; then the app closes the
+  database (at most 3 s) and exits without them. Before, one client that
+  stopped reading a response or an `/events` stream, or that sent half its
+  headers, kept the process alive until the platform killed it: downtime on
+  every deploy. Running jobs still get 30 s. With `PORT=0` the "http listening"
+  log line now shows the real port.
+
+  **Upgrade:** nothing to do, unless requests that take longer than 5 s must
+  survive a deploy: then set `SHUTDOWN_TIMEOUT_SECS` higher, and your
+  platform's stop timeout (`docker run --stop-timeout`, 10 s by default) at
+  least 5 s above it.
+
+- The user, organization, file and running job lists in `/_admin` stay fast on
+  big databases: they read from indexes instead of sorting the whole table.
+  A new framework migration (`00000000000010_northstack_admin_lists.sql`)
+  indexes `created_at` in `northstack_users`, `northstack_orgs` and
+  `northstack_files`.
+
+  **Upgrade:** nothing to do. The migration runs on the first start (or with
+  `app migrate`): a few seconds with 1M users and 1M files, well under a second
+  with 100,000. For big databases, follow the advice in the entry on deleting an
+  organization or user: this migration needs the same care.
+
+- Realtime: live updates come back after `GET /events` answered with an error
+  status, such as a proxy's `502` during a deploy. Before, they stopped until
+  the page was reloaded. The page retries at random times, waiting longer after
+  every failed try, and refetches its queries once the stream is back. After a
+  `401` or `403` it doesn't retry.
+
+  **Upgrade:** nothing to do.
+
+- `GET /files/{id}` streams from local disk and S3 instead of reading the whole
+  file into memory first, so the download starts at once and memory no longer
+  grows with the file size. It answers `Range` requests (`206`/`416`,
+  `If-Range`), so seeking in a video or resuming a download only sends the part
+  that's needed, sends an `ETag` (`If-None-Match` gets a `304`), and `HEAD`
+  no longer reads the file. Only text formats (`text/*`, JSON, XML, CSV, ...)
+  are gzipped now; PDFs, videos, archives and unknown types are sent as they are,
+  with their `Content-Length`. If the storage connection breaks midway, the
+  download now fails after it started (the client sees an incomplete response)
+  instead of answering `500`. Access rules, `Content-Disposition` and
+  `Cache-Control` are unchanged.
 
   **Upgrade:** nothing to do.
 
