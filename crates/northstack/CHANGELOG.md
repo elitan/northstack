@@ -52,6 +52,14 @@ version's section (`python3 scripts/release.py`).
   1,000 backups in S3, check that you got the newest one. The next backup
   deletes the old ones beyond `BACKUP_KEEP` that were missed before.
 
+- Realtime: live updates come back after `GET /events` answered with an error
+  status, such as a proxy's `502` during a deploy. Before, they stopped until
+  the page was reloaded. The page retries at random times, waiting longer after
+  every failed try, and refetches its queries once the stream is back. After a
+  `401` or `403` it doesn't retry.
+
+  **Upgrade:** nothing to do.
+
 ## 0.4.0
 
 - Built-in realtime server push via Server-Sent Events (`App::realtime(Realtime::new())`):
