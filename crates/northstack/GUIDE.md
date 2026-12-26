@@ -669,6 +669,11 @@ if let Some(rt) = ctx.realtime() {
   otherwise) and automatically scopes delivery to the session's user and active
   org. Call `Realtime::new().allow_anonymous()` if logged-out visitors should
   also receive global (`invalidate` / `publish`) events.
+- **Many changes:** invalidate after every write; browsers keep up. Per query, a
+  change refetches at once, changes that arrive close together share a refetch
+  (at most one starts every 250 ms), and none is cancelled for a newer change,
+  so the page keeps updating and ends with the final data. Hidden tabs refetch
+  once, when shown; named events reach them right away.
 - **Reliability:** `GET /events` disables gzip compression and proxy buffering
   (`X-Accel-Buffering: no`), sends periodic SSE keepalives (`Realtime::keepalive`,
   default 15 s), closes open streams cleanly on SIGTERM/SIGINT, and automatically

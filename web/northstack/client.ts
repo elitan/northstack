@@ -52,7 +52,7 @@ export function clientBaseUrl(): string {
 export async function call<K extends ProcedureName>(
   name: K,
   input: Input<K>,
-  init?: { signal?: AbortSignal },
+  init?: { signal?: AbortSignal; onResponse?: (res: Response) => void },
 ): Promise<Output<K>> {
   const res = await fetch(`${options.baseUrl ?? ""}/rpc/${name}`, {
     method: "POST",
@@ -79,6 +79,7 @@ export async function call<K extends ProcedureName>(
     }
     throw new RpcClientError(name, res.status, error);
   }
+  init?.onResponse?.(res);
   return (await res.json()) as Output<K>;
 }
 

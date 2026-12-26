@@ -23,7 +23,7 @@
 
 use std::convert::Infallible;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -49,6 +49,11 @@ const DEFAULT_CAPACITY: usize = 256;
 const DEFAULT_KEEPALIVE: Duration = Duration::from_secs(15);
 const CLIENT_QUEUE: usize = 64;
 const X_ACCEL_BUFFERING: HeaderName = HeaderName::from_static("x-accel-buffering");
+/// On mutation responses: the last change announced before the response, as in
+/// the `at` of `invalidate` events. Lets a page tell that an event it receives
+/// after the response was announced before it, so what it has fetched since
+/// already includes that change (usually its own).
+pub(crate) const REALTIME_AT: HeaderName = HeaderName::from_static("x-northstack-realtime");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Scope {
@@ -59,7 +64,7 @@ enum Scope {
 
 #[derive(Debug, Clone)]
 enum Payload {
-    Invalidate(Vec<String>),
+    Invalidate { keys: Vec<String>, at: String },
     Event { name: String, data: String },
 }
 
@@ -73,6 +78,9 @@ struct Inner {
     tx: OnceLock<broadcast::Sender<Envelope>>,
     subscribers: AtomicUsize,
     capacity: AtomicUsize,
+    /// Numbers of announced changes only compare within one instance.
+    instance: Uuid,
+    changes: AtomicU64,
 }
 
 /// Cloneable in-process Server-Sent Events broadcaster and configuration for
@@ -113,6 +121,8 @@ impl Realtime {
                 tx: OnceLock::new(),
                 subscribers: AtomicUsize::new(0),
                 capacity: AtomicUsize::new(DEFAULT_CAPACITY),
+                instance: Uuid::now_v7(),
+                changes: AtomicU64::new(0),
             }),
             allow_anonymous: false,
             keepalive: DEFAULT_KEEPALIVE,
@@ -229,10 +239,20 @@ impl Realtime {
         let Some(tx) = self.inner.tx.get() else {
             return;
         };
+        let at = self.at(self.inner.changes.fetch_add(1, Ordering::SeqCst) + 1);
         let _ = tx.send(Envelope {
             scope,
-            payload: Payload::Invalidate(keys),
+            payload: Payload::Invalidate { keys, at },
         });
+    }
+
+    fn at(&self, change: u64) -> String {
+        format!("{}.{change}", self.inner.instance.simple())
+    }
+
+    /// The last announced change, for [`REALTIME_AT`].
+    pub(crate) fn last_at(&self) -> String {
+        self.at(self.inner.changes.load(Ordering::SeqCst))
     }
 
     fn send_event<T: Serialize>(&self, scope: Scope, name: String, data: &T) {
@@ -362,8 +382,8 @@ fn matches_scope(scope: &Scope, user_id: Option<Uuid>, org_id: Option<Uuid>) -> 
 
 fn to_sse_event(payload: Payload) -> Event {
     match payload {
-        Payload::Invalidate(keys) => {
-            let data = serde_json::json!({ "keys": keys }).to_string();
+        Payload::Invalidate { keys, at } => {
+            let data = serde_json::json!({ "keys": keys, "at": at }).to_string();
             Event::default().event("invalidate").data(data)
         }
         Payload::Event { name, data } => {

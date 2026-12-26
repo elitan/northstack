@@ -94,6 +94,24 @@ async fn open_sse(
         .unwrap()
 }
 
+/// The `invalidate` events in an SSE stream: keys, and `at` as (instance, number).
+fn invalidations(stream: &str) -> Vec<(Vec<String>, (String, u64))> {
+    stream
+        .split("event: invalidate\ndata: ")
+        .skip(1)
+        .map(|rest| {
+            let data: Value = serde_json::from_str(rest.lines().next().unwrap()).unwrap();
+            let keys = serde_json::from_value(data["keys"].clone()).unwrap();
+            (keys, parse_at(data["at"].as_str().unwrap()))
+        })
+        .collect()
+}
+
+fn parse_at(at: &str) -> (String, u64) {
+    let (instance, change) = at.split_once('.').unwrap();
+    (instance.to_string(), change.parse().unwrap())
+}
+
 async fn notify_proc(ctx: Ctx<()>, input: String) -> RpcResult<()> {
     let rt = ctx.realtime().expect("realtime enabled");
     rt.invalidate("items");
@@ -154,10 +172,8 @@ async fn sse_stream_invalidate_publish_and_no_gzip() {
         s.contains("items.stats")
     })
     .await;
-    assert!(
-        stream.contains("event: invalidate\ndata: {\"keys\":[\"items\"]}"),
-        "{stream}"
-    );
+    let changes = invalidations(&stream);
+    assert_eq!(changes[0].0, ["items"]);
     assert!(
         stream.contains(
             "event: event\ndata: {\"name\":\"items.created\",\"data\":{\"name\":\"Apollo\"}}"
@@ -170,11 +186,8 @@ async fn sse_stream_invalidate_publish_and_no_gzip() {
         ),
         "{stream}"
     );
-    assert!(
-        stream.contains("event: invalidate\ndata: {\"keys\":[\"items.list\",\"items.stats\"]}"),
-        "{stream}"
-    );
-    assert!(!stream.contains("{\"keys\":[]}"), "{stream}");
+    assert_eq!(changes[1].0, ["items.list", "items.stats"]);
+    assert_eq!(changes.len(), 2, "{stream}");
 
     // Graceful shutdown closes the SSE stream cleanly (EOF, not timeout) and decrements subscribers.
     shutdown.cancel();
@@ -184,6 +197,69 @@ async fn sse_stream_invalidate_publish_and_no_gzip() {
         "expected clean EOF on shutdown, got {rest}"
     );
     wait_for_subscribers(&rt, 0, Duration::from_secs(1)).await;
+}
+
+/// Pages skip the echo of their own mutation by comparing its `at` with the
+/// `x-northstack-realtime` header of the mutation's response.
+#[tokio::test]
+async fn mutation_responses_say_which_changes_came_before_them() {
+    let db = db(&NONE).await;
+    let rt = Realtime::new();
+    let router = App::new()
+        .realtime(rt.clone())
+        .rpc(
+            Rpc::new()
+                .mutation("items.notify", notify_proc)
+                .query("items.read", async |_: Ctx<()>, _: ()| -> RpcResult<()> {
+                    Ok(())
+                }),
+        )
+        .router_with_shutdown(
+            (),
+            db.pool(),
+            Duration::from_secs(30),
+            CancellationToken::new(),
+        );
+    let mut body = open_sse(&router, None, None)
+        .await
+        .into_body()
+        .into_data_stream();
+    let post = |name: &str, body: &'static str| {
+        router.clone().oneshot(
+            Request::post(format!("/rpc/{name}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+    };
+
+    rt.invalidate("before");
+    let res = post("items.notify", "\"Apollo\"").await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let header = res.headers().get("x-northstack-realtime").unwrap();
+    let (instance, answered) = parse_at(header.to_str().unwrap());
+    rt.invalidate("after");
+
+    let stream = read_sse_until(&mut body, Duration::from_secs(2), |s| s.contains("after")).await;
+    let numbers: Vec<_> = invalidations(&stream)
+        .into_iter()
+        .map(|(keys, at)| {
+            assert_eq!(at.0, instance);
+            (keys.concat(), at.1 <= answered)
+        })
+        .collect();
+    assert_eq!(
+        numbers,
+        [
+            ("before".to_string(), true),
+            ("items".to_string(), true),
+            ("after".to_string(), false)
+        ]
+    );
+
+    let res = post("items.read", "null").await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers().get("x-northstack-realtime").is_none());
 }
 
 #[tokio::test]
@@ -245,34 +321,31 @@ async fn sse_requires_auth_by_default_and_isolates_users_and_orgs() {
 
     assert!(alice_events.contains("\"to\":\"alice\""), "{alice_events}");
     assert!(
-        alice_events.contains("{\"keys\":[\"inbox\"]}"),
+        alice_events.contains("\"keys\":[\"inbox\"]"),
         "{alice_events}"
     );
     assert!(
-        alice_events.contains("{\"keys\":[\"alerts\",\"unread\"]}"),
+        alice_events.contains("\"keys\":[\"alerts\",\"unread\"]"),
         "{alice_events}"
     );
     assert!(
-        alice_events.contains("{\"keys\":[\"projects\"]}"),
+        alice_events.contains("\"keys\":[\"projects\"]"),
         "{alice_events}"
     );
     assert!(
-        !alice_events.contains("{\"keys\":[\"billing\",\"seats\"]}"),
+        !alice_events.contains("\"keys\":[\"billing\",\"seats\"]"),
         "{alice_events}"
     );
     assert!(!alice_events.contains("\"org\":\"B\""), "{alice_events}");
 
     assert!(!bob_events.contains("\"to\":\"alice\""), "{bob_events}");
+    assert!(!bob_events.contains("\"keys\":[\"inbox\"]"), "{bob_events}");
     assert!(
-        !bob_events.contains("{\"keys\":[\"inbox\"]}"),
+        !bob_events.contains("\"keys\":[\"projects\"]"),
         "{bob_events}"
     );
     assert!(
-        !bob_events.contains("{\"keys\":[\"projects\"]}"),
-        "{bob_events}"
-    );
-    assert!(
-        bob_events.contains("{\"keys\":[\"billing\",\"seats\"]}"),
+        bob_events.contains("\"keys\":[\"billing\",\"seats\"]"),
         "{bob_events}"
     );
     assert!(bob_events.contains("\"org\":\"B\""), "{bob_events}");
