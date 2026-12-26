@@ -265,8 +265,8 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
         self.router_with_shutdown(state, pool, request_timeout, CancellationToken::new())
     }
 
-    /// Build the HTTP router with a shutdown token that terminates open SSE
-    /// streams when cancelled.
+    /// Build the HTTP router with a shutdown token that ends open SSE streams
+    /// and a running job purge when cancelled.
     pub fn router_with_shutdown(
         &self,
         state: S,
@@ -299,6 +299,7 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
                 self.auth.clone(),
                 self.files.clone(),
                 admin,
+                shutdown.clone(),
             ));
         }
         if let Some(realtime) = self.realtime.clone() {
