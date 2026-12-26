@@ -29,7 +29,7 @@ use crate::auth::AuthUser;
 use crate::codegen::TsInfo;
 use crate::error::RpcError;
 use crate::orgs::AuthOrg;
-use crate::realtime::{REALTIME_AT, Realtime};
+use crate::realtime::Realtime;
 
 /// Request context passed to every procedure.
 pub struct Ctx<S> {
@@ -262,10 +262,6 @@ async fn dispatch<S: Clone + Send + Sync + 'static>(
         Err(e) => return RpcError::bad_request(format!("invalid body: {e}")).into_response(),
     };
     let response_headers = Arc::new(Mutex::new(HeaderMap::new()));
-    let realtime = match proc_.kind {
-        Kind::Mutation => parts.extensions.get::<Realtime>().cloned(),
-        Kind::Query => None,
-    };
     let span = tracing::info_span!("rpc", procedure = %name, kind = proc_.kind.as_str());
     let result = tracing::Instrument::instrument(
         (proc_.handler)(
@@ -290,11 +286,6 @@ async fn dispatch<S: Clone + Send + Sync + 'static>(
                 for (name, value) in headers.iter() {
                     res.headers_mut().append(name.clone(), value.clone());
                 }
-            }
-            if let Some(rt) = realtime
-                && let Ok(at) = HeaderValue::try_from(rt.last_at())
-            {
-                res.headers_mut().insert(REALTIME_AT, at);
             }
             res
         }

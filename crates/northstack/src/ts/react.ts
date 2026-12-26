@@ -1,22 +1,16 @@
 import { QueryClient, useMutation as useTanstackMutation, useSuspenseQuery } from "@tanstack/react-query";
 import { call, type Input, type MutationName, type Output, type QueryName, RpcClientError } from "./client";
-import { createRefetcher } from "./refetch";
-
-/** Don't retry errors the server meant (validation, not found, auth). */
-const isTransient = (error: unknown) => !(error instanceof RpcClientError) || error.code === "INTERNAL";
 
 /** One cache for the whole app. */
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       staleTime: 10_000,
-      retry: (count, error) => count < 2 && isTransient(error),
+      // Don't retry errors the server meant (validation, not found, auth).
+      retry: (count, error) => count < 2 && (!(error instanceof RpcClientError) || error.code === "INTERNAL"),
     },
   },
 });
-
-/** Internal, for `realtime.ts`: refetch queries after changes made elsewhere. */
-export const { changed, mutating } = createRefetcher(queryClient, isTransient);
 
 /** Refetch every query on the page (after a change the page didn't make itself). */
 export function refresh(): Promise<void> {
@@ -99,7 +93,7 @@ export function mutation<K extends MutationName>(name: K) {
     name,
     useMutation: (options?: { onSuccess?: (data: Output<K>, input: Input<K>) => unknown }) =>
       useTanstackMutation<Output<K>, RpcClientError, Input<K>>({
-        mutationFn: (input) => mutating((init) => call(name, input, init)),
+        mutationFn: (input) => call(name, input),
         onSuccess: async (data, input) => {
           notifyIfSessionChanged(name as string);
           await options?.onSuccess?.(data, input);
@@ -108,7 +102,7 @@ export function mutation<K extends MutationName>(name: K) {
       }),
     /** Call it directly (e.g. from an event handler), then refetch queries. */
     call: async (input: Input<K>): Promise<Output<K>> => {
-      const out = await mutating((init) => call(name, input, init));
+      const out = await call(name, input);
       notifyIfSessionChanged(name as string);
       await queryClient.invalidateQueries();
       return out;

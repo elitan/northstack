@@ -672,8 +672,7 @@ if let Some(rt) = ctx.realtime() {
 - **Many changes:** invalidate after every write; browsers keep up. Per query, a
   change refetches at once, changes that arrive close together share a refetch
   (at most one starts every 250 ms), and none is cancelled for a newer change,
-  so the page keeps updating and ends with the final data. Hidden tabs refetch
-  once, when shown; named events reach them right away.
+  so the page keeps updating and ends with the final data.
 - **Reliability:** `GET /events` disables gzip compression and proxy buffering
   (`X-Accel-Buffering: no`), sends periodic SSE keepalives (`Realtime::keepalive`,
   default 15 s), closes open streams cleanly on SIGTERM/SIGINT, and automatically

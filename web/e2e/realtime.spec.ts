@@ -1,193 +1,268 @@
-// Framework test (not copied into apps): when queries refetch after changes
-// made elsewhere. The app's page runs against a small server in this file that
-// answers /events and /rpc, so each test decides when a change is announced and
-// how long a query takes, and sees every request. The rest comes from the app.
-import { createServer, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
-import { expect, test as base, type Page } from "@playwright/test";
+// Framework test (not copied into apps): when queries refetch after realtime
+// `invalidate` events. Nothing here depends on how fast the machine is: the
+// page's clock only moves when a test moves it, and /rpc and /events are
+// replaced in the page, so a test announces each change and answers each request.
+// (notes.spec.ts tests live updates against the real server.)
+import { expect as baseExpect, test as base, type Page } from "@playwright/test";
 
-const APP = process.env.E2E_URL ?? "http://localhost:3100";
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const expect = baseExpect.configure({ timeout: 30_000 });
 
-class Backend {
-  /** The data: `notes.stats` returns it as the total, `notes.list` as the only note's title. */
-  value = 0;
-  /** How long each query takes. It reads `value` when it starts. */
-  delay = { list: 0, stats: 0 };
-  /** While set, `notes.stats` doesn't answer. */
-  statsHeld: Promise<void> | undefined;
-  failing = false;
-  /** Whether a mutation's own `invalidate` event reaches the page after its response. */
-  lateEcho = false;
-  sent = { list: 0, stats: 0 };
-  aborted = 0;
-  changes = 0;
-  streams = new Set<ServerResponse>();
-  server = createServer(async (req, res) => {
-    const json = (status: number, body: unknown) =>
-      res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
-    if (req.url === "/events") {
-      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-      res.write("retry: 100\n\nevent: connected\ndata: {}\n\n");
-      this.streams.add(res);
-      res.on("close", () => this.streams.delete(res));
-    } else if (req.url === "/rpc/notes.create") {
-      // Like the server: commit, announce, then respond.
-      this.value += 1;
-      this.changes += 1;
-      const at = `server.${this.changes}`;
-      const echo = () => this.send("invalidate", { keys: ["notes"], at });
-      if (!this.lateEcho) echo();
-      await sleep(50);
-      res.setHeader("x-northstack-realtime", at);
-      json(200, {});
-      if (this.lateEcho) setTimeout(echo, 20);
-    } else if (req.url === "/rpc/notes.list" || req.url === "/rpc/notes.stats") {
-      const name = req.url === "/rpc/notes.list" ? "list" : "stats";
-      const value = this.value;
-      this.sent[name] += 1;
-      res.on("close", () => (this.aborted += res.writableFinished ? 0 : 1));
-      if (this.failing) return json(500, { code: "INTERNAL", message: "failing" });
-      await sleep(this.delay[name]);
-      if (name === "stats") await this.statsHeld;
-      const note = { id: "1", title: `Version ${value}`, body: "", done: false, priority: "normal", wordCount: 1 };
-      json(200, name === "list" ? { notes: [note] } : { total: value, done: 0, words: 0 });
-    } else {
-      const from = await fetch(APP + req.url);
-      res.writeHead(from.status, { "content-type": from.headers.get("content-type") ?? "" });
-      res.end(Buffer.from(await from.arrayBuffer()));
+type Name = "list" | "stats";
+type Held = { name: Name; value: number; answer: (ok: boolean) => void };
+
+/** Runs in the page before the app: a fake server the tests control. */
+function installServer() {
+  const streams: EventTarget[] = [];
+  const server = {
+    /** The data: `notes.stats` returns it as the total, `notes.list` as the only note's title. */
+    value: 0,
+    /** Answer requests at once; otherwise they wait for `answer`. */
+    auto: true,
+    sent: { list: 0, stats: 0 },
+    aborted: 0,
+    held: [] as Held[],
+    send(event: string, data: unknown) {
+      for (const s of streams) s.dispatchEvent(new MessageEvent(event, { data: JSON.stringify(data) }));
+    },
+  };
+  Object.assign(window, { server });
+
+  window.EventSource = class extends EventTarget {
+    static CLOSED = 2;
+    readyState = 1;
+    constructor() {
+      super();
+      streams.push(this);
+      queueMicrotask(() => this.dispatchEvent(new MessageEvent("connected", { data: "{}" })));
     }
-  });
+    close() {
+      this.readyState = 2;
+      streams.splice(streams.indexOf(this), 1);
+    }
+  } as unknown as typeof EventSource;
 
-  send(event: string, data: unknown) {
-    for (const stream of this.streams) stream.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  const realFetch = window.fetch;
+  window.fetch = (input, init) => {
+    const name = /\/rpc\/notes\.(list|stats)$/.exec(String(input))?.[1] as Name | undefined;
+    if (!name) return realFetch(input, init);
+    server.sent[name] += 1;
+    return new Promise((resolve, reject) => {
+      const value = server.value; // read when the request is sent, like a query that takes a while
+      const note = { id: "1", title: `Version ${value}`, body: "", done: false, priority: "normal", wordCount: 1 };
+      const data = name === "list" ? { notes: [note] } : { total: value, done: 0, words: 0 };
+      const request: Held = {
+        name,
+        value,
+        answer(ok) {
+          server.held = server.held.filter((r) => r !== request);
+          resolve(Response.json(ok ? data : { code: "INTERNAL", message: "failing" }, { status: ok ? 200 : 500 }));
+        },
+      };
+      init?.signal?.addEventListener("abort", () => {
+        server.aborted += 1;
+        server.held = server.held.filter((r) => r !== request);
+        reject(init.signal?.reason);
+      });
+      if (server.auto) request.answer(true);
+      else server.held.push(request);
+    });
+  };
+}
+declare const server: {
+  value: number;
+  auto: boolean;
+  sent: Record<Name, number>;
+  aborted: number;
+  held: Held[];
+  send(event: string, data: unknown): void;
+};
+
+class App {
+  constructor(readonly page: Page) {}
+
+  /** Something changed elsewhere: the server has new data and says so. */
+  change = () =>
+    this.page.evaluate(() => {
+      server.value += 1;
+      server.send("invalidate", { keys: ["notes"] });
+    });
+  /** Let `ms` pass in the page. */
+  wait = (ms: number) => this.page.clock.runFor(ms);
+  /** Answer the requests that are waiting, and let the page handle the answers. */
+  async answer(name?: Name, ok = true) {
+    await this.page.evaluate(
+      async ([name, ok]) => {
+        for (const r of server.held.filter((r) => !name || r.name === name)) r.answer(ok);
+        // Reading a response body takes a few tasks. The message port isn't part of the paused clock.
+        for (let i = 0; i < 20; i++) {
+          await new Promise((r) => {
+            const { port1, port2 } = new MessageChannel();
+            port1.onmessage = r;
+            port2.postMessage(0);
+          });
+        }
+      },
+      [name, ok] as const,
+    );
+    await this.wait(1);
   }
-  change() {
-    this.value += 1;
-    this.changes += 1;
-    this.send("invalidate", { keys: ["notes"], at: `server.${this.changes}` });
-  }
-  reset() {
-    this.sent = { list: 0, stats: 0 };
-    this.aborted = 0;
+  requests = () => this.page.evaluate(() => ({ ...server.sent, aborted: server.aborted }));
+  async shows(value: number, name?: Name) {
+    if (name !== "list") await expect(this.page.getByText(`${value} notes ·`)).toBeVisible();
+    if (name !== "stats") await expect(this.page.getByRole("link", { name: `Version ${value}`, exact: true })).toBeVisible();
   }
 }
 
-const test = base.extend<{ backend: Backend }>({
-  backend: async ({ page }, use) => {
-    const backend = new Backend();
-    await new Promise<void>((r) => backend.server.listen(0, "127.0.0.1", r));
-    await page.goto(`http://127.0.0.1:${(backend.server.address() as AddressInfo).port}/`);
-    await expect(page.getByText("0 notes ·")).toBeVisible();
-    await expect.poll(() => backend.streams.size).toBe(1);
-    await sleep(300); // the page load's own fetches no longer count as recent
-    backend.reset();
-    await use(backend);
-    backend.server.closeAllConnections();
-    backend.server.close();
+const test = base.extend<{ app: App }>({
+  app: async ({ page }, use) => {
+    const app = new App(page);
+    await page.addInitScript(installServer);
+    await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+    await page.goto("/");
+    await app.shows(0);
+    await page.clock.pauseAt(new Date("2026-01-01T06:00:00Z"));
+    await page.evaluate(() => {
+      server.auto = false;
+      server.sent = { list: 0, stats: 0 };
+      server.aborted = 0;
+    });
+    await use(app);
   },
 });
+test.setTimeout(120_000);
 
-/** The page shows the current data in both queries. */
-async function expectCurrent(page: Page, backend: Backend, timeout = 5_000) {
-  await expect(page.getByText(`${backend.value} notes ·`)).toBeVisible({ timeout });
-  await expect(page.getByRole("link", { name: `Version ${backend.value}`, exact: true })).toBeVisible({ timeout });
-}
-
-async function setVisibility(page: Page, state: "visible" | "hidden") {
-  await page.evaluate((state) => {
-    Object.defineProperty(document, "visibilityState", { value: state, configurable: true });
-    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
-  }, state);
-}
-
-test("one change: each query refetches once", async ({ page, backend }) => {
-  backend.change();
-  await expectCurrent(page, backend);
-  await sleep(500);
-  expect(backend.sent).toEqual({ list: 1, stats: 1 });
+test("one change: each query refetches at once, and only once", async ({ app }) => {
+  await app.change();
+  await app.wait(1);
+  expect(await app.requests()).toEqual({ list: 1, stats: 1, aborted: 0 });
+  await app.answer();
+  await app.shows(1);
+  await app.wait(60_000);
+  expect(await app.requests()).toEqual({ list: 1, stats: 1, aborted: 0 });
 });
 
-test("changes faster than the round trip: the page keeps updating, nothing is cancelled", async ({ page, backend }) => {
-  backend.delay = { list: 200, stats: 200 };
-  const total = page.getByText(/^\d+ notes ·/);
-  const seen = new Set<string | null>();
-  const start = Date.now();
-  for (let i = 0; i < 30; i++) {
-    backend.change();
-    await sleep(50);
-    seen.add(await total.textContent());
-  }
-  expect(seen.size).toBeGreaterThan(2);
-  await expectCurrent(page, backend); // the last change came during a fetch
-  expect(backend.aborted).toBe(0);
-  expect(backend.sent.list).toBeLessThanOrEqual((Date.now() - start) / 250 + 2);
-});
-
-test("a slow query doesn't hold back the others", async ({ page, backend }) => {
-  let release = () => {};
-  backend.statsHeld = new Promise((r) => (release = r));
+test("changes during a refetch don't cancel it; one more follows", async ({ app }) => {
+  await app.change();
+  await app.wait(1);
   for (let i = 0; i < 10; i++) {
-    backend.change();
-    await sleep(50);
+    await app.change();
+    await app.wait(50);
   }
-  await expect(page.getByRole("link", { name: "Version 10", exact: true })).toBeVisible();
-  expect(backend.sent.stats).toBe(1);
-  release();
-  await expectCurrent(page, backend);
-  expect(backend.sent.stats).toBe(2);
-  expect(backend.aborted).toBe(0);
+  expect(await app.requests()).toEqual({ list: 1, stats: 1, aborted: 0 });
+  await app.answer(); // the data of the first change
+  await app.shows(1);
+  await app.wait(250);
+  expect(await app.requests()).toEqual({ list: 2, stats: 2, aborted: 0 });
+  await app.answer();
+  await app.shows(11);
+  await app.wait(60_000);
+  expect(await app.requests()).toEqual({ list: 2, stats: 2, aborted: 0 });
 });
 
-test("a hidden page refetches once, when it is shown", async ({ page, backend }) => {
-  backend.delay = { list: 200, stats: 200 };
-  backend.change();
-  await expect.poll(() => backend.sent.stats).toBe(1);
-  await setVisibility(page, "hidden"); // while a fetch of the old data runs
-  for (let i = 0; i < 5; i++) {
-    backend.change();
-    await sleep(100);
+test("steady changes refetch every 250 ms, and the last one shows", async ({ app }) => {
+  await app.page.evaluate(() => (server.auto = true));
+  for (let i = 0; i < 40; i++) {
+    await app.change();
+    await app.wait(25);
   }
-  expect(backend.sent).toEqual({ list: 1, stats: 1 });
-  await setVisibility(page, "visible");
-  await expectCurrent(page, backend);
-  await sleep(500);
-  expect(backend.sent).toEqual({ list: 2, stats: 2 });
+  await app.wait(250);
+  await app.shows(40);
+  const { list, stats, aborted } = await app.requests();
+  expect(aborted).toBe(0);
+  for (const sent of [list, stats]) {
+    expect(sent).toBeGreaterThanOrEqual(3); // 1000 ms of changes
+    expect(sent).toBeLessThanOrEqual(6);
+  }
 });
 
-for (const lateEcho of [false, true]) {
-  test(`a mutation of this page refetches once, echo ${lateEcho ? "after" : "before"} the response`, async ({ page, backend }) => {
-    backend.lateEcho = lateEcho;
-    await page.getByLabel("Title").fill("x");
-    await page.getByRole("button", { name: "Add note" }).click();
-    await expectCurrent(page, backend);
-    await sleep(700);
-    expect(backend.sent).toEqual({ list: 1, stats: 1 });
-    expect(backend.aborted).toBe(0);
+test("a slow query doesn't hold back the others", async ({ app }) => {
+  for (let i = 1; i <= 3; i++) {
+    await app.change();
+    await app.wait(250);
+    await app.answer("list");
+    await app.shows(i, "list");
+  }
+  expect(await app.requests()).toEqual({ list: 3, stats: 1, aborted: 0 });
+  await app.answer("stats");
+  await app.wait(250);
+  await app.answer("stats");
+  await app.shows(3);
+  expect(await app.requests()).toEqual({ list: 3, stats: 2, aborted: 0 });
+});
 
-    backend.change(); // someone else's change right after isn't mistaken for the echo
-    await expectCurrent(page, backend);
+test("a change during a refetch that fails is still fetched", async ({ app }) => {
+  await app.change();
+  await app.wait(1);
+  await app.change();
+  // The first try and the query's own two retries (after 1 s and 2 s).
+  for (const pause of [1_000, 2_000, 250]) {
+    await app.answer(undefined, false);
+    await app.wait(pause);
+  }
+  expect(await app.requests()).toEqual({ list: 4, stats: 4, aborted: 0 });
+  await app.answer();
+  await app.shows(2);
+});
+
+test("resync during a refetch: one more follows", async ({ app }) => {
+  await app.change();
+  await app.wait(1);
+  await app.page.evaluate(() => {
+    server.value += 1; // the page missed this one
+    server.send("resync", {});
   });
-}
-
-test("refetches that fail are tried again until the page is current", async ({ page, backend }) => {
-  backend.failing = true;
-  backend.change();
-  await expect.poll(() => backend.sent.stats, { timeout: 8_000 }).toBeGreaterThanOrEqual(3); // the query's own retries
-  backend.failing = false;
-  await expectCurrent(page, backend, 8_000);
+  await app.wait(1_000);
+  expect(await app.requests()).toEqual({ list: 1, stats: 1, aborted: 0 });
+  await app.answer();
+  await app.wait(250);
+  await app.answer();
+  await app.shows(2);
 });
 
-test("resync and reconnect catch up with missed changes", async ({ page, backend }) => {
-  backend.delay = { list: 200, stats: 200 };
-  backend.change();
-  await expect.poll(() => backend.sent.stats).toBe(1);
-  backend.value += 1; // missed, during a fetch
-  backend.send("resync", {});
-  await expectCurrent(page, backend);
+test("a change that a page leaves unfetched is fetched when the page is back", async ({ app }) => {
+  await app.change();
+  await app.wait(1);
+  await app.change();
+  await app.page.getByRole("link", { name: "About" }).click();
+  await expect(app.page.getByRole("link", { name: "Version 0" })).toHaveCount(0);
+  await app.page.getByRole("link", { name: "Notes", exact: true }).click();
+  await expect.poll(() => app.page.evaluate(() => server.held.map((r) => r.value))).toEqual([2, 2]);
+  await app.answer();
+  await app.shows(2);
+});
 
-  for (const stream of backend.streams) stream.destroy();
-  backend.value += 1; // missed, while disconnected
-  await expectCurrent(page, backend);
-  expect(backend.aborted).toBe(0);
+test("a hidden page keeps refetching", async ({ app }) => {
+  await app.page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+  });
+  await app.change();
+  await app.wait(1);
+  await app.answer();
+  await app.shows(1);
+});
+
+test("a refetch that hangs while changes wait is restarted, later each time", async ({ app }) => {
+  await app.change();
+  await app.wait(1);
+  await app.wait(60_000);
+  expect(await app.requests()).toEqual({ list: 1, stats: 1, aborted: 0 }); // nothing newer to fetch
+  await app.answer();
+  await app.wait(250);
+
+  await app.change();
+  await app.wait(1);
+  await app.change();
+  await app.wait(9_900);
+  expect(await app.requests()).toEqual({ list: 2, stats: 2, aborted: 0 });
+  await app.wait(200);
+  expect(await app.requests()).toEqual({ list: 3, stats: 3, aborted: 2 });
+
+  await app.change();
+  await app.wait(19_000);
+  expect(await app.requests()).toEqual({ list: 3, stats: 3, aborted: 2 });
+  await app.answer();
+  await app.wait(250);
+  await app.answer();
+  await app.shows(4);
 });

@@ -16,12 +16,7 @@ version's section (`python3 scripts/release.py`).
   finished. Now, per query, a change is fetched at once, changes that arrive
   close together share a refetch (at most one starts every 250 ms), and a
   refetch in flight isn't cancelled for a new change (unless it hangs for 10 s)
-  but followed by one more, so the page always ends with the final data. Refetches that fail
-  (network, `INTERNAL`) are tried again until the page is current. Hidden tabs
-  refetch once when shown instead of for every change (named events still reach
-  them), and a mutation refetches once, not again for its own echo
-  (`invalidate` events and mutation responses carry a change number for that,
-  the latter as the `x-northstack-realtime` header).
+  but followed by one more, so the page ends with the final data.
 
   **Upgrade:** nothing to do.
 
