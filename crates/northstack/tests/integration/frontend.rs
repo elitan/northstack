@@ -166,20 +166,6 @@ async fn simultaneous_first_requests_share_one_gzipped_copy() {
 }
 
 #[tokio::test]
-async fn a_client_that_gives_up_does_not_stop_the_compression() {
-    let app = app::<Embedded>();
-    let first = get(&app, "/assets/app-1.js", BROWSER);
-    assert!(
-        tokio::time::timeout(Duration::from_micros(1), first)
-            .await
-            .is_err()
-    );
-    let (headers, body) = get(&app, "/assets/app-1.js", BROWSER).await;
-    assert_eq!(headers["content-encoding"], "gzip");
-    assert_eq!(gunzip(&body), *JS);
-}
-
-#[tokio::test]
 async fn accept_encoding_decides() {
     let app = app::<Embedded>();
     for (accept, gzip) in [

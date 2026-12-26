@@ -134,7 +134,7 @@ impl Frontend {
         let mut body = Bytes::from_static(raw);
         if compressible
             && accepts_gzip(request)
-            && let Some(gzipped) = self.gzipped(hash, raw).await
+            && let Some(gzipped) = self.gzipped(hash, move || gzip(raw)).await
         {
             headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
             body = gzipped;
@@ -144,8 +144,12 @@ impl Frontend {
         res
     }
 
-    /// The shared gzipped copy of a file, made on first use.
-    async fn gzipped(&self, hash: [u8; 32], raw: &'static [u8]) -> Option<Bytes> {
+    /// The shared gzipped copy of a file, made by `gzip` on first use.
+    async fn gzipped(
+        &self,
+        hash: [u8; 32],
+        gzip: impl FnOnce() -> Option<Bytes> + Send + 'static,
+    ) -> Option<Bytes> {
         let cell = self
             .gzipped
             .lock()
@@ -160,7 +164,7 @@ impl Frontend {
         // in its own task: a client that disconnects doesn't make the next one
         // start over.
         tokio::spawn(async move {
-            cell.get_or_try_init(|| tokio::task::spawn_blocking(move || gzip(raw)))
+            cell.get_or_try_init(|| tokio::task::spawn_blocking(gzip))
                 .await
                 .cloned()
         })
@@ -235,4 +239,87 @@ fn accepts_gzip(request: &HeaderMap) -> bool {
     }
     let gzip = gzip.or(any).unwrap_or(0.0);
     gzip > 0.0 && gzip >= identity.or(any).unwrap_or(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::Future;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    use std::task::{Context, Waker};
+
+    use super::*;
+
+    const HASH: [u8; 32] = [1; 32];
+
+    fn frontend() -> Frontend {
+        Frontend {
+            get: |_| None,
+            gzipped: Mutex::default(),
+        }
+    }
+
+    /// The first request is dropped while its compression is known to be
+    /// running: it can't end before `finish`. The next request must get that
+    /// compression's result, not one of its own.
+    #[tokio::test]
+    async fn a_dropped_request_neither_restarts_nor_loses_the_compression() {
+        let frontend = Arc::new(frontend());
+        let (started, running) = tokio::sync::oneshot::channel();
+        let (finish, wait_for_finish) = mpsc::channel::<()>();
+
+        let first = tokio::spawn({
+            let frontend = frontend.clone();
+            async move {
+                let gzip = move || {
+                    let _ = started.send(());
+                    let _ = wait_for_finish.recv();
+                    Some(Bytes::from_static(b"first"))
+                };
+                frontend.gzipped(HASH, gzip).await
+            }
+        });
+        running.await.expect("the first compression starts");
+        first.abort();
+        assert!(first.await.expect_err("dropped, not done").is_cancelled());
+
+        finish.send(()).expect("the compression is still running");
+        let second = frontend
+            .gzipped(HASH, || Some(Bytes::from_static(b"second")))
+            .await;
+        assert_eq!(second.as_deref(), Some(&b"first"[..]));
+    }
+
+    /// All requests are waiting before the first compression may end.
+    #[tokio::test]
+    async fn simultaneous_requests_compress_once() {
+        let frontend = frontend();
+        let compressions = Arc::new(AtomicUsize::new(0));
+        let (finish, wait_for_finish) = mpsc::channel::<()>();
+        let wait_for_finish = Arc::new(Mutex::new(wait_for_finish));
+
+        let mut requests: Vec<_> = (0..100)
+            .map(|_| {
+                let compressions = compressions.clone();
+                let wait_for_finish = wait_for_finish.clone();
+                Box::pin(frontend.gzipped(HASH, move || {
+                    compressions.fetch_add(1, Ordering::SeqCst);
+                    // Returns once `finish` is dropped.
+                    let _ = wait_for_finish.lock().unwrap().recv();
+                    Some(Bytes::from_static(b"gzipped"))
+                }))
+            })
+            .collect();
+        for request in &mut requests {
+            let poll = request
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()));
+            assert!(poll.is_pending());
+        }
+        drop(finish);
+        for request in requests {
+            assert_eq!(request.await.as_deref(), Some(&b"gzipped"[..]));
+        }
+        assert_eq!(compressions.load(Ordering::SeqCst), 1);
+    }
 }
