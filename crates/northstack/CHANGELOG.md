@@ -10,6 +10,13 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Claiming background jobs no longer slows down as the queue grows. Each claim
+  used to read and sort every ready job while holding the database's write
+  lock, so a large backlog drained slowly and delayed the app's own writes. It
+  now reads only the few jobs it takes. Jobs still start in `run_at` order.
+
+  **Upgrade:** nothing to do.
+
 - Deleting an organization or user no longer reads every session, invite and
   password-reset token while holding the write lock: a new framework migration
   (`00000000000011_northstack_fk_indexes.sql`) indexes
