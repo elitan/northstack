@@ -38,6 +38,10 @@ use crate::mail::Mailer;
 use crate::realtime::Realtime;
 use crate::rpc::Rpc;
 
+/// How long closing the database may take at shutdown. It waits for every
+/// connection in use, so a task that never returns one would block the exit.
+const DB_CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
+
 static NORTHSTACK_MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
 /// Run the framework's migrations and then the app's. Both sets live in the
@@ -115,6 +119,12 @@ pub struct Config {
     /// Per-request timeout in seconds.
     #[arg(long, env = "REQUEST_TIMEOUT_SECS", default_value_t = 30)]
     pub request_timeout_secs: u64,
+    /// On SIGTERM/SIGINT, how long requests in flight may take to finish
+    /// before their connections are closed, in seconds. Shorter than
+    /// `request_timeout_secs` on purpose: Docker kills the process 10 s after
+    /// SIGTERM, and closing the database (up to 3 s) must fit in too.
+    #[arg(long, env = "SHUTDOWN_TIMEOUT_SECS", default_value_t = 5)]
+    pub shutdown_timeout_secs: u64,
     /// Run migrations at startup (in `all`, `serve` and `worker` modes).
     #[arg(long, env = "MIGRATE_ON_START", default_value_t = true, action = clap::ArgAction::Set)]
     pub migrate_on_start: bool,
@@ -388,7 +398,14 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
         crate::telemetry::init();
         let config = Config::try_parse_from(["app"])
             .map_err(|e| anyhow::anyhow!("invalid configuration: {e}"))?;
+        self.run_mode(mode, config, make_state).await
+    }
 
+    async fn run_mode<F, Fut>(self, mode: Mode, config: Config, make_state: F) -> anyhow::Result<()>
+    where
+        F: FnOnce(SqlitePool, Config) -> Fut,
+        Fut: Future<Output = anyhow::Result<S>>,
+    {
         if let Mode::Restore { key, latest } = &mode {
             let bcfg = self.backups.unwrap_or_else(BackupConfig::from_env);
             let (chosen, size) =
@@ -465,20 +482,20 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
                 shutdown.clone(),
             );
             tracing::info!(%addr, procedures = self.rpc.names().len(), "http listening");
-            let token = shutdown.clone();
-            tasks.spawn(async move {
-                if let Err(e) = axum::serve(listener, router)
-                    .with_graceful_shutdown(token.cancelled_owned())
-                    .await
-                {
-                    tracing::error!(error = %e, "http server error");
-                }
-            });
+            tasks.spawn(crate::serve::serve(
+                listener,
+                router,
+                shutdown.clone(),
+                Duration::from_secs(config.shutdown_timeout_secs),
+            ));
         }
 
         while tasks.join_next().await.is_some() {}
-        pool.close().await;
-        tracing::info!("shut down cleanly");
+        match tokio::time::timeout(DB_CLOSE_TIMEOUT, pool.close()).await {
+            Ok(()) => tracing::info!("shut down cleanly"),
+            // Safe: SQLite recovers from its write-ahead log on the next open.
+            Err(_) => tracing::warn!("shut down with database connections still in use"),
+        }
         Ok(())
     }
 }
@@ -498,4 +515,294 @@ async fn wait_for_signal(token: CancellationToken) {
     let _ = ctrl_c.await;
     tracing::info!("shutdown signal received");
     token.cancel();
+}
+
+/// Shutdown, tested on a real process that gets a real SIGTERM: this test
+/// binary starts itself again as a small app ([`tests::app_process`]).
+#[cfg(all(test, unix))]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::path::PathBuf;
+    use std::process::{Child, Command, Stdio};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use axum::extract::State;
+    use axum::routing::get;
+    use clap::Parser;
+    use serde::{Deserialize, Serialize};
+    use sqlx::SqlitePool;
+
+    use super::{App, Config, Mode};
+    use crate::jobs::{Job, Jobs};
+
+    /// Requests that reached their handler.
+    static HANDLING: AtomicUsize = AtomicUsize::new(0);
+
+    #[derive(Serialize, Deserialize)]
+    struct SleepJob;
+    impl Job for SleepJob {
+        const KIND: &'static str = "test.sleep";
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "not a test: the app the shutdown tests start"]
+    async fn app_process() {
+        let mode = match std::env::var("SHUTDOWN_TEST_MODE").as_deref() {
+            Ok("all") => Mode::All,
+            Ok("serve") => Mode::Serve,
+            Ok("worker") => Mode::Worker,
+            _ => return,
+        };
+        let routes = axum::Router::new()
+            .route(
+                "/handling",
+                get(|| async { HANDLING.load(Ordering::SeqCst).to_string() }),
+            )
+            // Far more than the socket buffers hold.
+            .route("/large", get(|| async { vec![b'x'; 64 << 20] }))
+            .route(
+                "/slow",
+                get(|| async {
+                    HANDLING.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    "finished"
+                }),
+            )
+            // Never answers, with a transaction open.
+            .route(
+                "/transaction",
+                get(|State(pool): State<SqlitePool>| async move {
+                    let mut tx = crate::db::begin(&pool).await.unwrap();
+                    sqlx::query("CREATE TABLE cut_off (id INTEGER)")
+                        .execute(&mut *tx)
+                        .await
+                        .unwrap();
+                    HANDLING.fetch_add(1, Ordering::SeqCst);
+                    std::future::pending::<()>().await;
+                    tx.commit().await.unwrap();
+                }),
+            )
+            // Leaves a task behind that never returns its connection.
+            .route(
+                "/leak",
+                get(|State(pool): State<SqlitePool>| async move {
+                    let conn = pool.acquire().await.unwrap();
+                    tokio::spawn(async move {
+                        std::future::pending::<()>().await;
+                        drop(conn);
+                    });
+                }),
+            );
+        let jobs = Jobs::new().register(|_: SqlitePool, _: SleepJob| async {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            Ok(())
+        });
+        App::new()
+            .routes(routes)
+            .jobs(jobs)
+            .run_mode(mode, Config::parse_from(["app"]), |pool, _| async {
+                Ok(pool)
+            })
+            .await
+            .unwrap();
+    }
+
+    struct Process {
+        child: Child,
+        port: u16,
+        db: PathBuf,
+    }
+
+    impl Process {
+        fn start(mode: &str, shutdown_timeout_secs: u64) -> Self {
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
+                .and_then(|l| l.local_addr())
+                .unwrap()
+                .port();
+            let db = std::env::temp_dir().join(format!("northstack-{}.db", uuid::Uuid::now_v7()));
+            let child = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "app::tests::app_process", "--ignored"])
+                .env("SHUTDOWN_TEST_MODE", mode)
+                .env("SHUTDOWN_TIMEOUT_SECS", shutdown_timeout_secs.to_string())
+                .env("DATABASE_URL", format!("sqlite:{}", db.display()))
+                .env("HOST", "127.0.0.1")
+                .env("PORT", port.to_string())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            let app = Self { child, port, db };
+            if mode != "worker" {
+                wait_until("the app listens", || {
+                    TcpStream::connect(("127.0.0.1", port)).is_ok()
+                });
+            }
+            app
+        }
+
+        /// Open a connection and send `data`.
+        fn send(&self, data: &str) -> TcpStream {
+            let mut conn = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+            conn.write_all(data.as_bytes()).unwrap();
+            conn
+        }
+
+        fn get(&self, path: &str) -> TcpStream {
+            self.send(&format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+        }
+
+        fn wait_until_handling(&self) {
+            wait_until("a request is being handled", || {
+                let mut res = String::new();
+                self.send("GET /handling HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+                    .read_to_string(&mut res)
+                    .unwrap();
+                res.ends_with("\r\n\r\n1")
+            });
+        }
+
+        /// Send SIGTERM and return how long the process took to exit.
+        fn stop(&mut self) -> Duration {
+            let started = Instant::now();
+            let pid = self.child.id().to_string();
+            assert!(
+                Command::new("kill")
+                    .args(["-TERM", &pid])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            let mut status = None;
+            wait_until("the app exits after SIGTERM", || {
+                status = self.child.try_wait().unwrap();
+                status.is_some()
+            });
+            assert!(status.unwrap().success());
+            started.elapsed()
+        }
+
+        /// SQLite removes the write-ahead log when the last connection closes.
+        fn closed_cleanly(&self) -> bool {
+            !PathBuf::from(format!("{}-wal", self.db.display())).exists()
+        }
+
+        async fn db(&self) -> SqlitePool {
+            crate::db::connect(&format!("sqlite:{}", self.db.display()), 1)
+                .await
+                .unwrap()
+        }
+    }
+
+    impl Drop for Process {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            for suffix in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{suffix}", self.db.display()));
+            }
+        }
+    }
+
+    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let started = Instant::now();
+        while !done() {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "timed out waiting until {what}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    // The limits below are loose (a busy machine is slow) but always far from
+    // the deadline or delay they rule out.
+
+    #[test]
+    fn shutdown_is_immediate_without_requests_in_flight() {
+        let mut app = Process::start("all", 15);
+        let mut idle = app.get("/healthz");
+        assert!(idle.read(&mut [0; 1024]).unwrap() > 0);
+        let _silent = app.send("");
+        let _half_sent = app.send("GET /healthz HTTP/1.1\r\nHost: loc");
+        std::thread::sleep(Duration::from_millis(200));
+        let took = app.stop();
+        assert!(took < Duration::from_secs(8), "took {took:?}");
+        assert!(app.closed_cleanly());
+    }
+
+    #[test]
+    fn shutdown_deadline_cuts_off_a_client_that_stopped_reading() {
+        let mut app = Process::start("serve", 1);
+        let mut stalled = app.get("/large");
+        assert!(stalled.read(&mut [0; 1024]).unwrap() > 0);
+        let took = app.stop();
+        assert!(took >= Duration::from_secs(1), "took {took:?}");
+        assert!(app.closed_cleanly());
+    }
+
+    #[tokio::test]
+    async fn shutdown_deadline_rolls_back_a_transaction_in_flight() {
+        let mut app = Process::start("serve", 1);
+        let _conn = app.get("/transaction");
+        app.wait_until_handling();
+        app.stop();
+        assert!(app.closed_cleanly());
+        let tables: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM sqlite_master WHERE name = 'cut_off'")
+                .fetch_one(&app.db().await)
+                .await
+                .unwrap();
+        assert_eq!(tables, 0);
+    }
+
+    #[test]
+    fn shutdown_waits_for_a_request_shorter_than_the_deadline() {
+        let mut app = Process::start("serve", 15);
+        let mut conn = app.get("/slow");
+        app.wait_until_handling();
+        let took = app.stop();
+        let mut res = String::new();
+        conn.read_to_string(&mut res).unwrap();
+        assert!(
+            res.starts_with("HTTP/1.1 200") && res.ends_with("finished"),
+            "{res}"
+        );
+        assert!(took < Duration::from_secs(10), "took {took:?}");
+    }
+
+    #[test]
+    fn shutdown_does_not_wait_forever_for_a_database_connection() {
+        let mut app = Process::start("serve", 15);
+        assert!(app.get("/leak").read(&mut [0; 1024]).unwrap() > 0);
+        app.stop();
+    }
+
+    /// The deadline is for requests; jobs keep their own, longer one.
+    #[tokio::test]
+    async fn shutdown_deadline_does_not_cut_off_jobs() {
+        for mode in ["all", "worker"] {
+            let mut app = Process::start(mode, 0);
+            wait_until("the database exists", || app.db.exists());
+            let pool = app.db().await;
+            let started = Instant::now();
+            // The app may still be running its migrations.
+            while crate::jobs::enqueue(&pool, &SleepJob).await.is_err() {
+                assert!(started.elapsed() < Duration::from_secs(20));
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let status = || {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT status FROM northstack_jobs WHERE kind = 'test.sleep'",
+                )
+                .fetch_one(&pool)
+            };
+            while status().await.unwrap() != "running" {
+                assert!(started.elapsed() < Duration::from_secs(20));
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            app.stop();
+            assert_eq!(status().await.unwrap(), "done", "{mode}");
+        }
+    }
 }

@@ -1220,6 +1220,7 @@ dependencies = [
  "cron",
  "futures-core",
  "hmac 0.12.1",
+ "hyper-util",
  "mime_guess",
  "rayon",
  "reqwest",

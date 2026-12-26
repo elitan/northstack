@@ -1084,9 +1084,28 @@ Configuration (environment):
 | `WORKER_CONCURRENCY` | `8` | Concurrent jobs per process |
 | `MIGRATE_ON_START` | `true` | |
 | `REQUEST_TIMEOUT_SECS` | `30` | |
+| `SHUTDOWN_TIMEOUT_SECS` | `5` | How long requests in flight may take to finish after SIGTERM (see "Stopping") |
 | `CPU_THREADS` | cores − 1 | Size of the CPU pool |
 | `LOG_FORMAT` | `json` | `pretty` for development |
 | `RUST_LOG` | `info` | |
+
+**Stopping.** On SIGTERM or SIGINT the app stops accepting connections and
+jobs, closes idle connections and `/events` streams at once, and exits as soon
+as the work in progress is done, usually within 0.1 s. That work has a
+deadline:
+
+- Requests: `SHUTDOWN_TIMEOUT_SECS` (5 s), then the connection is closed and an
+  open transaction is rolled back. So a slow or stuck client can't hold up a
+  deploy.
+- Running jobs: 30 s, at the same time. A job that is cut off runs again once
+  its lease expires (its `TIMEOUT` plus 30 s after it started).
+- Closing the database: 3 s, after both.
+
+Docker kills the process 10 s after SIGTERM, which the defaults for requests
+fit into. If you raise `SHUTDOWN_TIMEOUT_SECS`, or have jobs that run longer
+than a few seconds and should finish, give the container more time too:
+`docker run --stop-timeout 40`, `stop_grace_period: 40s` in Compose, or your
+platform's setting.
 
 **Scaling.** One app = one process on one machine, with all state (including
 the job queue) in its database file. Scale up (more CPU, faster disk), not out:

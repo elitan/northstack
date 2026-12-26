@@ -30,6 +30,7 @@ pub mod orgs;
 pub mod realtime;
 pub mod rpc;
 pub mod schema;
+mod serve;
 pub mod storage;
 pub mod telemetry;
 pub mod testing;
