@@ -391,25 +391,39 @@ impl Storage {
             }
             Backend::S3 { cfg, http } => {
                 let full_prefix = prefixed_key(&cfg.prefix, prefix);
-                let mut query = vec![("list-type", "2".to_string())];
-                if !full_prefix.is_empty() {
-                    query.push(("prefix", full_prefix));
+                let mut items = Vec::new();
+                let mut next_page: Option<String> = None;
+                // S3 returns at most 1,000 objects per request.
+                loop {
+                    let mut query = vec![("list-type", "2".to_string())];
+                    if !full_prefix.is_empty() {
+                        query.push(("prefix", full_prefix.clone()));
+                    }
+                    if let Some(token) = &next_page {
+                        query.push(("continuation-token", token.clone()));
+                    }
+                    let (url, headers) = sign_s3_request(cfg, &Method::GET, "", &query, &[], None)?;
+                    let res = http
+                        .get(&url)
+                        .timeout(S3_TIMEOUT)
+                        .headers(headers)
+                        .send()
+                        .await
+                        .context("S3 ListObjectsV2")?;
+                    if !res.status().is_success() {
+                        let status = res.status();
+                        let body = res.text().await.unwrap_or_default();
+                        bail!("S3 list failed ({status}): {body}");
+                    }
+                    let xml = res.text().await?;
+                    items.extend(parse_list_xml(&xml));
+                    let token = next_page_token(&xml)?;
+                    if token.is_none() {
+                        break;
+                    }
+                    ensure!(token != next_page, "S3 list returned the same page twice");
+                    next_page = token;
                 }
-                let (url, headers) = sign_s3_request(cfg, &Method::GET, "", &query, &[], None)?;
-                let res = http
-                    .get(&url)
-                    .timeout(S3_TIMEOUT)
-                    .headers(headers)
-                    .send()
-                    .await
-                    .context("S3 ListObjectsV2")?;
-                if !res.status().is_success() {
-                    let status = res.status();
-                    let body = res.text().await.unwrap_or_default();
-                    bail!("S3 list failed ({status}): {body}");
-                }
-                let xml = res.text().await?;
-                let mut items = parse_list_xml(&xml);
                 let strip = normalize_prefix(&cfg.prefix);
                 if !strip.is_empty() {
                     for item in &mut items {
@@ -873,6 +887,19 @@ fn parse_list_xml(xml: &str) -> Vec<ObjectMeta> {
     items
 }
 
+/// The token for the next page of a listing, `None` on the last page. A listing
+/// that says it is incomplete but has no token is an error: a caller that gets
+/// a partial list could restore or keep the wrong backups.
+fn next_page_token(xml: &str) -> anyhow::Result<Option<String>> {
+    if xml_tag(xml, "IsTruncated").as_deref() != Some("true") {
+        return Ok(None);
+    }
+    xml_tag(xml, "NextContinuationToken")
+        .filter(|token| !token.is_empty())
+        .map(Some)
+        .context("S3 list is incomplete but has no NextContinuationToken")
+}
+
 fn xml_tag(xml: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
@@ -992,5 +1019,23 @@ mod tests {
         assert_eq!(items[0].key, "backups/a.db");
         assert_eq!(items[0].size, 1024);
         assert!(items[0].modified_at.is_some());
+    }
+
+    #[test]
+    fn incomplete_s3_listing_needs_a_token() {
+        let page =
+            |rest: &str| next_page_token(&format!("<ListBucketResult>{rest}</ListBucketResult>"));
+        assert_eq!(page("").unwrap(), None);
+        assert_eq!(page("<IsTruncated>false</IsTruncated>").unwrap(), None);
+        let more = "<IsTruncated>true</IsTruncated>";
+        let token = "<NextContinuationToken>a+b/c==</NextContinuationToken>";
+        assert_eq!(page(&format!("{more}{token}")).unwrap().unwrap(), "a+b/c==");
+        assert!(page(more).is_err());
+        assert!(
+            page(&format!(
+                "{more}<NextContinuationToken></NextContinuationToken>"
+            ))
+            .is_err()
+        );
     }
 }
