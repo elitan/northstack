@@ -2,8 +2,6 @@
 
 use std::io::Read;
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -111,20 +109,30 @@ async fn rpc_responses_use_the_best_encoding_the_client_accepts() {
     }
 }
 
-/// This test's runtime has one thread, so another task only runs if the
-/// response lets go of it.
-#[tokio::test]
-async fn compressing_a_big_response_does_not_block_the_runtime() {
-    let (_db, router) = router().await;
-    for accept in ["gzip", "zstd"] {
-        let ran = Arc::new(AtomicBool::new(false));
-        let other = ran.clone();
-        tokio::spawn(async move { other.store(true, Ordering::SeqCst) });
-        let res = get_text(&router, 500_000, Some(accept)).await;
-        assert_eq!(header(&res, "content-encoding"), Some(accept));
-        bytes(res).await;
-        assert!(ran.load(Ordering::SeqCst), "{accept} blocked the runtime");
-    }
+/// One runtime thread, and one blocking thread that is busy until another task
+/// has run. So a response that is compressed on the blocking thread can only
+/// finish after that task, and one compressed on the runtime thread finishes
+/// before it.
+#[test]
+fn compressing_a_big_response_does_not_block_the_runtime() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (_db, router) = router().await;
+        for accept in ["gzip", "zstd"] {
+            let (ran, wait_for_other) = std::sync::mpsc::channel();
+            let busy = tokio::task::spawn_blocking(move || wait_for_other.recv());
+            let other = tokio::spawn(async move { ran.send(()) });
+            let res = get_text(&router, 500_000, Some(accept)).await;
+            assert_eq!(header(&res, "content-encoding"), Some(accept));
+            bytes(res).await;
+            assert!(other.is_finished(), "{accept} blocked the runtime");
+            busy.await.unwrap().unwrap();
+        }
+    });
 }
 
 #[tokio::test]
