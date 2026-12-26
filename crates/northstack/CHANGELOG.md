@@ -128,6 +128,14 @@ version's section (`python3 scripts/release.py`).
   with 100,000. For big databases, follow the advice in the entry on deleting an
   organization or user: this migration needs the same care.
 
+- Realtime: live updates come back after `GET /events` answered with an error
+  status, such as a proxy's `502` during a deploy. Before, they stopped until
+  the page was reloaded. The page retries at random times, waiting longer after
+  every failed try, and refetches its queries once the stream is back. After a
+  `401` or `403` it doesn't retry.
+
+  **Upgrade:** nothing to do.
+
 ## 0.4.0
 
 - Built-in realtime server push via Server-Sent Events (`App::realtime(Realtime::new())`):

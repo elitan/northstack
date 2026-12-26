@@ -677,7 +677,9 @@ if let Some(rt) = ctx.realtime() {
   (`X-Accel-Buffering: no`), sends periodic SSE keepalives (`Realtime::keepalive`,
   default 15 s), closes open streams cleanly on SIGTERM/SIGINT, and automatically
   refetches queries on reconnect or if a slow client lags behind the buffer
-  (`resync`). Switching orgs or logging in/out automatically reconnects the
+  (`resync`). If `/events` answers with an error, such as a proxy's `502` during a
+  deploy, pages keep trying, less and less often (not after a `401` or `403`).
+  Switching orgs or logging in/out automatically reconnects the
   stream so the server re-reads the updated session cookie.
 
 ### Ops / admin dashboard (`/_admin`)
