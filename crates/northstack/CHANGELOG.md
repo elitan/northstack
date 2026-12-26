@@ -10,6 +10,16 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Deleting expired rows no longer blocks the app. The hourly cleanup (also run
+  at startup) of finished jobs, expired sessions, invites, verifications and
+  old emails, and `/_admin`'s job purge, deleted everything in one statement:
+  with a million rows, other writes waited for seconds or failed. They now
+  delete small batches with pauses in between and stop on shutdown. A large
+  cleanup or purge takes longer in total; a purge that outlives the request
+  timeout keeps running and is still in the audit log.
+
+  **Upgrade:** nothing to do.
+
 - Claiming background jobs no longer slows down as the queue grows. Each claim
   used to read and sort every ready job while holding the database's write
   lock, so a large backlog drained slowly and delayed the app's own writes. It
