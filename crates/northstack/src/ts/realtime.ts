@@ -1,13 +1,14 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { clientBaseUrl } from "./client";
 import { queryClient, setSessionChangeHandler } from "./react";
+import { announceSessionChange, SharedEventStream } from "./realtime-connection";
 
 /** Connection state of the shared Server-Sent Events stream (`GET /events`). */
 export type RealtimeStatus = "idle" | "connecting" | "open" | "reconnecting";
 
 type EventListener = (data: unknown) => void;
 
-let source: EventSource | null = null;
+let source: SharedEventStream | null = null;
 let status: RealtimeStatus = "idle";
 let refs = 0;
 let openedOnce = false;
@@ -34,7 +35,7 @@ function subscribeStatus(listener: () => void): () => void {
 function openSource(): void {
   if (source || typeof EventSource === "undefined") return;
   setStatus(openedOnce ? "reconnecting" : "connecting");
-  const es = new EventSource(`${clientBaseUrl()}/events`);
+  const es = new SharedEventStream(`${clientBaseUrl()}/events`);
   source = es;
 
   es.addEventListener("connected", () => {
@@ -107,17 +108,15 @@ function openSource(): void {
     }
   });
 
-  es.onerror = () => {
+  es.addEventListener("lost", () => {
+    if (source === es) setStatus(openedOnce ? "reconnecting" : "connecting");
+  });
+
+  es.addEventListener("refused", () => {
     if (source !== es) return;
-    if (es.readyState === EventSource.CLOSED) {
-      es.close();
-      source = null;
-      openedOnce = false;
-      setStatus("idle");
-    } else {
-      setStatus("reconnecting");
-    }
-  };
+    openedOnce = true; // after a login in another tab, refetch
+    setStatus("idle");
+  });
 }
 
 function closeSource(): void {
@@ -158,9 +157,8 @@ function connectRealtime(): () => void {
 }
 
 function reconnectRealtime(): void {
-  if (refs === 0 && !source) return;
-  closeSource();
-  if (refs > 0) openSource();
+  openedOnce = false; // the mutation that changed the session refetches everything
+  announceSessionChange(source);
 }
 
 setSessionChangeHandler(reconnectRealtime);

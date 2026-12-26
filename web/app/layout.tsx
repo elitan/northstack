@@ -4,7 +4,7 @@ import { usePathname, useRealtime, type LayoutProps } from "northstack";
 import { cn } from "@/lib/utils";
 
 export default function RootLayout({ children }: LayoutProps) {
-  useRealtime();
+  const realtime = useRealtime();
   const pathname = usePathname();
   const navClass = (href: string) =>
     cn(
@@ -15,7 +15,7 @@ export default function RootLayout({ children }: LayoutProps) {
     );
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
+    <div className="min-h-screen bg-background text-foreground" data-realtime={realtime}>
       <header className="sticky top-0 z-10 border-b border-border bg-background/85 backdrop-blur">
         <nav className="mx-auto flex h-14 max-w-2xl items-center gap-1 px-4">
           <a href="/" className="mr-4 font-semibold tracking-tight text-foreground">

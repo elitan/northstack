@@ -10,6 +10,26 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Realtime: all tabs of a browser share one `GET /events` stream, held by a
+  SharedWorker. Before, every tab had its own, and over HTTP/1.1 (no HTTP/2
+  proxy in front of the app) the sixth open tab never loaded and blocked the
+  others' requests. A login, logout or org switch in one tab now moves every
+  tab to the new session and refetches.
+- Realtime: live updates come back after `/events` answered with an error (a
+  proxy's `502` during a deploy); before, they stopped until a reload.
+  Browsers reconnect at random times, waiting longer after every failed try,
+  and wait for a login or page load after a `401`. They also notice a silent,
+  dead connection: the keepalive is now a `ping` event instead of only a
+  comment, and `connected` carries `scope` and `keepalive_ms`.
+
+  **Upgrade:** if a Playwright test waits for a page's `/events` response (the
+  example's `web/e2e/notes.spec.ts` did), that request no longer belongs to a
+  page. In `web/app/layout.tsx`, put the status on an element
+  (`const realtime = useRealtime();`, `<div data-realtime={realtime} ...>`) and
+  wait for `page.locator("[data-realtime=open]")` instead. If you set a
+  `Content-Security-Policy`, its `worker-src` (or `script-src`) must allow
+  `'self'`; otherwise every tab keeps its own stream.
+
 ## 0.4.0
 
 - Built-in realtime server push via Server-Sent Events (`App::realtime(Realtime::new())`):

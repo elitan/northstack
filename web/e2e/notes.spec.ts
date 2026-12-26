@@ -61,14 +61,12 @@ test("notes: live SSE updates across two tabs", async ({ browser }) => {
   const tabA = await ctx.newPage();
   const tabB = await ctx.newPage();
   try {
-    const tabBSse = tabB.waitForResponse(
-      (r) => new URL(r.url()).pathname === "/events" && r.status() === 200,
-    );
     await tabA.goto("/");
     await tabB.goto("/");
     await expect(tabA.getByRole("heading", { name: "Notes" })).toBeVisible();
     await expect(tabB.getByRole("heading", { name: "Notes" })).toBeVisible();
-    await tabBSse;
+    // The layout shows useRealtime()'s status here.
+    await expect(tabB.locator("[data-realtime=open]")).toBeVisible();
 
     const title = `Realtime ${Date.now()}`;
     await tabA.getByLabel("Title").fill(title);

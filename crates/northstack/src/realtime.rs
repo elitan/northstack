@@ -135,7 +135,7 @@ impl Realtime {
         self
     }
 
-    /// Interval between SSE comment keepalive frames (default 15 s).
+    /// Interval between SSE keepalive (`ping`) frames (default 15 s).
     pub fn keepalive(mut self, interval: Duration) -> Self {
         self.keepalive = interval.max(Duration::from_millis(100));
         self
@@ -293,8 +293,16 @@ async fn events_handler(State(state): State<RouteState>, parts: Parts) -> Respon
     let keepalive = state.realtime.keepalive;
 
     // Immediately queue the `connected` frame so response headers and open
-    // state flush right away (including on reconnects).
-    let _ = tx.try_send(Ok(Event::default().event("connected").data("{}")));
+    // state flush right away (including on reconnects). `scope` says whose
+    // events these are: tabs share a stream only while it's their own.
+    let id = |id: Option<Uuid>| id.map(|id| id.to_string()).unwrap_or_default();
+    let hello = serde_json::json!({
+        "scope": format!("{}/{}", id(user_id), id(org_id)),
+        "keepalive_ms": keepalive.as_millis() as u64,
+    });
+    let _ = tx.try_send(Ok(Event::default()
+        .event("connected")
+        .data(hello.to_string())));
 
     struct SubGuard(Arc<Inner>);
     impl Drop for SubGuard {
@@ -340,8 +348,14 @@ async fn events_handler(State(state): State<RouteState>, parts: Parts) -> Respon
         }
     });
 
-    let sse = Sse::new(MpscStream(out_rx))
-        .keep_alive(KeepAlive::new().interval(keepalive).text("keepalive"));
+    // An event, not only a comment: browsers hide comments from the page, which
+    // couldn't tell a quiet stream from a dead connection.
+    let ping = Event::default()
+        .comment("keepalive")
+        .event("ping")
+        .data("{}");
+    let sse =
+        Sse::new(MpscStream(out_rx)).keep_alive(KeepAlive::new().interval(keepalive).event(ping));
     let mut res = sse.into_response();
     res.headers_mut().insert(
         CACHE_CONTROL,

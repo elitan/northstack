@@ -138,7 +138,13 @@ async fn sse_stream_invalidate_publish_and_no_gzip() {
         s.contains("event: connected")
     })
     .await;
-    assert!(first.contains("event: connected\ndata: {}"), "{first}");
+    assert!(
+        first.contains(
+            r#"event: connected
+data: {"keepalive_ms":15000,"scope":"/"}"#
+        ),
+        "{first}"
+    );
     assert_eq!(rt.subscribers(), 1);
 
     // Publish through an RPC procedure via `ctx.realtime()`.
@@ -215,10 +221,16 @@ async fn sse_requires_auth_by_default_and_isolates_users_and_orgs() {
         .await
         .into_body()
         .into_data_stream();
-    read_sse_until(&mut alice_body, Duration::from_secs(2), |s| {
+    let hello = read_sse_until(&mut alice_body, Duration::from_secs(2), |s| {
         s.contains("event: connected")
     })
     .await;
+    // Browsers share a stream between tabs only while this stays the same.
+    let scope = format!(
+        r#""scope":"{}/{}""#,
+        alice_cookie.user_id, alice_cookie.org_id
+    );
+    assert!(hello.contains(&scope), "{hello}");
     read_sse_until(&mut bob_body, Duration::from_secs(2), |s| {
         s.contains("event: connected")
     })
@@ -316,12 +328,12 @@ async fn sse_allow_anonymous_delivers_only_global_events_and_shares_hub_after_cl
     assert!(!events.contains("org_secret"), "{events}");
     assert!(events.contains("public.tick"), "{events}");
 
-    // Keepalive comment frame arrives within the configured interval.
+    // A keepalive frame browsers can see arrives within the configured interval.
     let ka = read_sse_until(&mut body, Duration::from_secs(2), |s| {
         s.contains(": keepalive")
     })
     .await;
-    assert!(ka.contains(": keepalive"), "{ka}");
+    assert!(ka.contains(": keepalive\nevent: ping\ndata: {}"), "{ka}");
 
     shutdown.cancel();
     wait_for_subscribers(&job_handle, 0, Duration::from_secs(1)).await;

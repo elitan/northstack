@@ -673,8 +673,16 @@ if let Some(rt) = ctx.realtime() {
   (`X-Accel-Buffering: no`), sends periodic SSE keepalives (`Realtime::keepalive`,
   default 15 s), closes open streams cleanly on SIGTERM/SIGINT, and automatically
   refetches queries on reconnect or if a slow client lags behind the buffer
-  (`resync`). Switching orgs or logging in/out automatically reconnects the
-  stream so the server re-reads the updated session cookie.
+  (`resync`). After an outage, also one where a proxy answered `502`, browsers
+  reconnect at random times, waiting longer after every failed try. After a
+  `401` they wait for a login or a page load.
+- **One stream per browser:** all tabs share one connection, held by a
+  SharedWorker, so any number of tabs works over HTTP/1.1 too (a browser opens
+  at most 6 connections per host). Switching orgs or logging in/out in one tab
+  reconnects the stream with the new session cookie and refetches in every tab.
+  A browser without SharedWorker opens one stream per tab. In Playwright tests
+  the `/events` request doesn't belong to a page, so wait for the status
+  `useRealtime()` returns, as `web/e2e/notes.spec.ts` does.
 
 ### Ops / admin dashboard (`/_admin`)
 
