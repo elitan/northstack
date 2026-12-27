@@ -7,7 +7,7 @@
 //   app/layout.tsx               wraps every page below its folder
 //   app/not-found.tsx            unknown URLs, notFound(), and NOT_FOUND from the API
 //   app/error.tsx                any other error while rendering (gets { error, retry })
-//   app/loading.tsx              shown while a page's data loads
+//   app/loading.tsx              shown while a page loads (after 100 ms; until then the old page stays)
 //
 // Plain <a href="/notes/1"> links navigate without a full page load.
 
@@ -16,17 +16,19 @@ import React, {
   Component,
   Suspense,
   createContext,
-  lazy,
   startTransition,
+  use,
   useContext,
   useEffect,
-  useRef,
+  useLayoutEffect,
   useState,
 } from "react";
 import { RpcClientError } from "./client";
+import { forgetFailedQueries, isStartingOver, queryClient } from "./react";
 
 type Comp = React.ComponentType<any>;
-type Lazy = () => Promise<{ default: Comp }>;
+type PageModule = { default: Comp };
+type Lazy = () => Promise<PageModule>;
 
 /** Props every page receives. */
 export type PageProps<Params extends Record<string, string> = Record<string, string>> = {
@@ -46,9 +48,25 @@ const special = import.meta.glob(["/app/not-found.tsx", "/app/error.tsx", "/app/
   eager: true,
 }) as Record<string, { default: Comp }>;
 
-// Each page becomes one React.lazy component, created once.
-const lazyCache = new Map<Lazy, Comp>();
-const load = (m: Lazy) => lazyCache.get(m) ?? (lazyCache.set(m, lazy(m)), lazyCache.get(m)!);
+// Each page's chunk is imported once. A failed import is kept until the user
+// navigates or retries (rendering must see the same error), then forgotten.
+const pageModules = new Map<Lazy, Promise<PageModule>>();
+const failedPages = new Set<Lazy>();
+
+function importPage(page: Lazy): Promise<PageModule> {
+  let module = pageModules.get(page);
+  if (!module) {
+    module = page();
+    module.catch(() => failedPages.add(page));
+    pageModules.set(page, module);
+  }
+  return module;
+}
+
+function forgetFailedPages(): void {
+  for (const page of failedPages) pageModules.delete(page);
+  failedPages.clear();
+}
 
 type Route = { pattern: string[]; page: Lazy; layouts: Comp[] };
 
@@ -96,16 +114,23 @@ function match(pathname: string): { route: Route; params: Record<string, string>
   return null;
 }
 
+// Start on the first page's chunk now, not once React has rendered.
+const firstPage = match(location.pathname)?.route.page;
+if (firstPage) importPage(firstPage);
+
 // --- location ----------------------------------------------------------------
 
-const listeners = new Set<() => void>();
-const notify = () => listeners.forEach((l) => l());
-const subscribe = (l: () => void) => {
+/** Called after the URL changed. `toTop`: the new page starts at the top. */
+type Listener = (toTop: boolean) => void;
+const listeners = new Set<Listener>();
+const notify = (toTop: boolean) => listeners.forEach((l) => l(toTop));
+const subscribe = (l: Listener) => {
+  const onPopState = () => l(false); // back/forward: the browser restores the scroll position
   listeners.add(l);
-  addEventListener("popstate", l);
+  addEventListener("popstate", onPopState);
   return () => {
     listeners.delete(l);
-    removeEventListener("popstate", l);
+    removeEventListener("popstate", onPopState);
   };
 };
 const currentUrl = () => location.pathname + location.search;
@@ -122,9 +147,9 @@ export function navigate(href: string, options?: { replace?: boolean }): void {
     location.href = url.href;
     return;
   }
-  history[options?.replace ? "replaceState" : "pushState"](null, "", url);
-  notify();
-  if (!options?.replace && !url.hash) scrollTo(0, 0);
+  // Going to the current URL again (a double click) doesn't add a history entry, as in a browser.
+  history[options?.replace || url.href === location.href ? "replaceState" : "pushState"](null, "", url);
+  notify(!options?.replace && !url.hash);
 }
 
 const UrlContext = createContext<string | null>(null);
@@ -161,11 +186,15 @@ const isUnauthorized = (e: unknown) => e instanceof RpcClientError && e.code ===
 const hasLoginRoute = routes.some((r) => r.pattern.length === 1 && r.pattern[0] === "login");
 
 function RedirectToLogin() {
+  const pathname = usePathname();
   useEffect(() => {
+    if (pathname !== location.pathname) return; // already on the way to another page
+    // The session is over: whoever logs in next must not see what it loaded.
+    queryClient.removeQueries({ type: "inactive" });
     const next = location.pathname + location.search;
     const href = next && next !== "/" ? `/login?next=${encodeURIComponent(next)}` : "/login";
     navigate(href, { replace: true });
-  }, []);
+  }, [pathname]);
   return null;
 }
 
@@ -181,19 +210,43 @@ const NotFoundPage = special["/app/not-found.tsx"]?.default ?? DefaultNotFound;
 const ErrorPage = special["/app/error.tsx"]?.default ?? DefaultError;
 const LoadingPage = special["/app/loading.tsx"]?.default ?? (() => null);
 
-class Boundary extends Component<{ children: React.ReactNode; reset: () => void }, { error: unknown }> {
-  state = { error: null as unknown };
+type BoundaryProps = {
+  children: React.ReactNode;
+  pathname: string;
+  reset: () => void;
+  /** Around the page: it has to wait. Keep what's on screen (true) or show loading.tsx? */
+  hold?: (onScreen: boolean) => boolean;
+  /** Around the layouts: one of them has to wait. */
+  onWait?: () => void;
+};
+type BoundaryState = { error: unknown; pathname: string };
+
+/** The error and loading states of the page, or of the layouts around it. */
+class Boundary extends Component<BoundaryProps, BoundaryState> {
+  state: BoundaryState = { error: null, pathname: this.props.pathname };
+  onScreen = { current: false };
   static getDerivedStateFromError(error: unknown) {
     return { error };
   }
+  static getDerivedStateFromProps({ pathname }: BoundaryProps, state: BoundaryState) {
+    return pathname === state.pathname ? null : { error: null, pathname };
+  }
+  componentDidMount() {
+    this.onScreen.current = true;
+  }
   render() {
     const { error } = this.state;
-    if (error === null) return this.props.children;
+    if (error === null) {
+      const { hold, onWait } = this.props;
+      const fallback = hold ? <Fallback onScreen={this.onScreen} hold={hold} /> : <LayoutsFallback onWait={onWait} />;
+      return <Suspense fallback={fallback}>{this.props.children}</Suspense>;
+    }
     if (isNotFound(error)) return <NotFoundPage />;
-    if (isUnauthorized(error) && hasLoginRoute && location.pathname !== "/login") {
+    if (isUnauthorized(error) && hasLoginRoute && this.props.pathname !== "/login") {
       return <RedirectToLogin />;
     }
     const retry = () => {
+      forgetFailedPages();
       this.props.reset();
       this.setState({ error: null });
     };
@@ -201,54 +254,188 @@ class Boundary extends Component<{ children: React.ReactNode; reset: () => void 
   }
 }
 
+const forever = new Promise<never>(() => {});
+
+// A page on screen that has to wait (say, for a query with new input) shows
+// loading.tsx here. A page that isn't on screen yet must not: once React has
+// shown a fallback, it holds the finished content back until 300 ms have passed.
+// Suspending the fallback too makes React keep what's on screen instead, and
+// useNavigation shows loading.tsx if it takes long. (Thrown, not use(): React
+// must give this render up and start again when the page's own promise resolves.)
+function Fallback({ onScreen, hold }: { onScreen: { current: boolean }; hold: (onScreen: boolean) => boolean }) {
+  if (!isStartingOver() && !layoutsHidden && hold(onScreen.current)) throw forever;
+  return <LoadingPage />;
+}
+
+let layoutsHidden = false;
+
+// Layouts that load data keep what's on screen while they wait, except after a
+// session change: that's the previous user's or organization's. While they're
+// hidden, the page in them must not be held: React would never try it again.
+function LayoutsFallback({ onWait }: { onWait?: () => void }) {
+  useLayoutEffect(() => {
+    layoutsHidden = true;
+    return () => void (layoutsHidden = false);
+  }, []);
+  onWait?.();
+  if (!isStartingOver() && !layoutsHidden) throw forever;
+  return <LoadingPage />;
+}
+
 // --- rendering -------------------------------------------------------------------
 
-function Router() {
-  const [url, setUrl] = useState(currentUrl);
-  const prevPath = useRef(splitUrl(url).pathname);
-  useEffect(
-    () =>
-      subscribe(() => {
-        const next = currentUrl();
-        const nextPath = splitUrl(next).pathname;
-        // Same-route updates (search/filter params) run in a transition so the
-        // current page stays mounted instead of flashing loading.tsx. Route
-        // changes update immediately so the URL and mounted page stay in sync.
-        if (nextPath === prevPath.current) {
-          startTransition(() => setUrl(next));
-        } else {
-          prevPath.current = nextPath;
-          setUrl(next);
+/** How long a navigation keeps the old page before loading.tsx replaces it. */
+const HOLD_MS = 100;
+
+function RoutePage({ page, ...props }: { page: Lazy } & PageProps) {
+  const Page = use(importPage(page)).default;
+  return <Page {...props} />;
+}
+
+/** Runs `onShow` when `path` appears, before the effects of the page after it (so autoFocus can still scroll). */
+function OnShow({ path, onShow }: { path: string; onShow: (path: string) => void }) {
+  useLayoutEffect(() => onShow(path), [path, onShow]);
+  return null;
+}
+
+/** Rendered last: what comes before it is done, or waits in a <Suspense> of the app's own. */
+function End({ onEnd }: { onEnd: () => void }) {
+  onEnd();
+  return null;
+}
+
+function useNavigation() {
+  // The page on screen (null until the first one is ready). It changes in a
+  // transition, so React keeps the old page until the new one has its code and data.
+  const [url, setUrl] = useState(() => (firstPage ? null : currentUrl()));
+  // The page loading.tsx stands in for, until `url` catches up.
+  const [loadingUrl, setLoadingUrl] = useState<string | null>(currentUrl);
+  const [nav] = useState(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let holdUntil: number | null = null; // null: the hold is over, or there is none
+    let blocked = false; // React can't get to the new page, or can't finish it
+    let rendering = false; // React has started on the new page, and it hasn't had to wait
+    let shownPath: string | null = null;
+    let scrollToTop = false;
+
+    const startTimer = (ms: number) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        holdUntil = null;
+        // A transition waits for every async React action in progress (a form
+        // action, say), and starts over whenever a store the old page reads
+        // changes. The user shouldn't wait: change the page without one.
+        if (blocked) showPage();
+        else setLoadingUrl(currentUrl());
+      }, ms);
+    };
+    const showPage = () => {
+      setUrl(currentUrl());
+      setLoadingUrl(null);
+    };
+    const go = () => startTransition(showPage);
+    return {
+      // The hold only runs out while the page waits: showing loading.tsx while
+      // React renders the page would interrupt that and start it over.
+      onRender: () => {
+        clearTimeout(timer);
+        if (holdUntil === null) return;
+        blocked = rendering && performance.now() > holdUntil; // started over, and out of time
+        if (blocked) startTimer(0);
+        rendering = true;
+      },
+      /** The page has to wait. Returns false if it's on screen already, or it's too late to keep the old one. */
+      hold: (onScreen: boolean) => {
+        if (onScreen) return false;
+        if (holdUntil !== null) {
+          blocked = rendering = false;
+          startTimer(holdUntil - performance.now());
         }
-      }),
-    [],
-  );
+        return !blocked;
+      },
+      /** React got as far as it can, or a layout has to wait: the next render isn't React starting over. */
+      onWait: () => {
+        if (holdUntil !== null) blocked = rendering = false;
+      },
+      /** `path` is on screen now, as the page or as loading.tsx. */
+      onShow: (path: string) => {
+        shownPath = path;
+        if (scrollToTop) scrollTo(0, 0);
+        scrollToTop = false;
+      },
+      start: () => {
+        go();
+        const unsubscribe = subscribe((toTop) => {
+          const samePath = location.pathname === shownPath;
+          if (toTop && samePath) scrollTo(0, 0);
+          scrollToTop = toTop && !samePath;
+          forgetFailedPages();
+          if (!samePath) forgetFailedQueries();
+          // New search params keep the page, however long they take. A page left
+          // in a mutation's onSuccess goes at once: its queries refetch next, and
+          // may be about something that was just deleted.
+          holdUntil = samePath ? null : performance.now() + (queryClient.isMutating() ? 0 : HOLD_MS);
+          blocked = !samePath;
+          rendering = false;
+          if (samePath) clearTimeout(timer);
+          else startTimer(HOLD_MS);
+          go();
+        });
+        return () => {
+          clearTimeout(timer);
+          unsubscribe();
+        };
+      },
+    };
+  });
+  useLayoutEffect(nav.start, [nav]);
+  nav.onRender();
+
+  const loading = loadingUrl !== null && loadingUrl !== url;
+  return { url: loading ? loadingUrl : url!, loading, nav };
+}
+
+function Router() {
+  const { url, loading, nav } = useNavigation();
   const { pathname, search } = splitUrl(url);
   const m = match(pathname);
   const params = m?.params ?? {};
   const searchParams = Object.fromEntries(new URLSearchParams(search));
 
-  const Page = m ? load(m.route.page) : NotFoundPage;
-  // The page, with loading and error states. (A const: the render function
-  // below runs later, after `node` has been wrapped in layouts.)
-  const page = (
+  // A const: the render function below runs later, after `node` has been wrapped in layouts.
+  const page = loading ? (
+    <LoadingPage />
+  ) : (
     <QueryErrorResetBoundary>
       {({ reset }) => (
-        <Boundary key={pathname} reset={reset}>
-          <Suspense fallback={<LoadingPage />}>
-            <Page params={params} searchParams={searchParams} />
-          </Suspense>
+        <Boundary key={pathname} pathname={pathname} reset={reset} hold={nav.hold}>
+          {m ? <RoutePage page={m.route.page} params={params} searchParams={searchParams} /> : <NotFoundPage />}
         </Boundary>
       )}
     </QueryErrorResetBoundary>
   );
+  // React gets to the page once its layouts have their data. Load its code meanwhile.
+  const onLayoutWait = () => {
+    nav.onWait();
+    if (m) importPage(m.route.page);
+  };
   let node: React.ReactNode = page;
   for (const Layout of [...(m?.route.layouts ?? layoutsFor([]))].reverse()) {
     node = <Layout params={params}>{node}</Layout>;
   }
   return (
     <UrlContext.Provider value={url}>
-      <ParamsContext.Provider value={params}>{node}</ParamsContext.Provider>
+      <ParamsContext.Provider value={params}>
+        <OnShow path={pathname} onShow={nav.onShow} />
+        <QueryErrorResetBoundary>
+          {({ reset }) => (
+            <Boundary pathname={pathname} reset={reset} onWait={onLayoutWait}>
+              {node}
+            </Boundary>
+          )}
+        </QueryErrorResetBoundary>
+        <End onEnd={nav.onWait} />
+      </ParamsContext.Provider>
     </UrlContext.Provider>
   );
 }

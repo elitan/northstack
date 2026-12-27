@@ -2,6 +2,7 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { clientBaseUrl } from "./client";
 import { queryClient, setSessionChangeHandler } from "./react";
+import { changed } from "./refetch";
 
 /** Connection state of the shared Server-Sent Events stream (`GET /events`). */
 export type RealtimeStatus = "idle" | "connecting" | "open" | "reconnecting";
@@ -13,6 +14,8 @@ let status: RealtimeStatus = "idle";
 let refs = 0;
 let openedOnce = false;
 let closeTimer: ReturnType<typeof setTimeout> | null = null;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+let failures = 0;
 
 const statusListeners = new Set<() => void>();
 const eventListeners = new Map<string, Set<EventListener>>();
@@ -32,16 +35,19 @@ function subscribeStatus(listener: () => void): () => void {
   return () => statusListeners.delete(listener);
 }
 
+const eventsUrl = () => `${clientBaseUrl()}/events`;
+
 function openSource(): void {
   if (source || typeof EventSource === "undefined") return;
   setStatus(openedOnce ? "reconnecting" : "connecting");
-  const es = new EventSource(`${clientBaseUrl()}/events`);
+  const es = new EventSource(eventsUrl());
   source = es;
 
   es.addEventListener("connected", () => {
     if (source !== es) return;
     const isReconnect = openedOnce;
     openedOnce = true;
+    failures = 0;
     setStatus("open");
     if (isReconnect) {
       void queryClient.invalidateQueries();
@@ -59,19 +65,12 @@ function openSource(): void {
     if (!parsed || typeof parsed !== "object" || !("keys" in parsed)) return;
     const keys = (parsed as { keys?: unknown }).keys;
     if (!Array.isArray(keys)) return;
-    for (const key of keys) {
-      if (typeof key !== "string") continue;
-      if (key === "" || key === "*") {
-        void queryClient.invalidateQueries();
-      } else {
-        void queryClient.invalidateQueries({ queryKey: key.split(".") });
-      }
-    }
+    changed(keys.filter((key) => typeof key === "string"));
   });
 
   es.addEventListener("resync", () => {
     if (source !== es) return;
-    void queryClient.invalidateQueries();
+    changed(["*"]);
   });
 
   es.addEventListener("event", (ev) => {
@@ -110,15 +109,43 @@ function openSource(): void {
 
   es.onerror = () => {
     if (source !== es) return;
+    // EventSource reconnects by itself after a dropped connection, but gives up
+    // on an error status, such as the 502 of a proxy during a deploy.
     if (es.readyState === EventSource.CLOSED) {
-      es.close();
       source = null;
+      retry();
+    }
+    setStatus("reconnecting");
+  };
+}
+
+/**
+ * Ask until the server serves the stream again, waiting longer after every
+ * failure, and a random time so that not all pages come back at once.
+ */
+function retry(): void {
+  const delay = Math.min(15_000, 1_000 * 1.5 ** failures) * (0.5 + 1.5 * Math.random());
+  failures += 1;
+  const timer = setTimeout(async () => {
+    // EventSource doesn't tell the status, so ask for it first.
+    const signal = AbortSignal.timeout(20_000);
+    const res = await fetch(eventsUrl(), { method: "HEAD", signal }).catch(() => null);
+    if (retryTimer !== timer) return; // closed or reopened meanwhile
+    retryTimer = null;
+    if (res?.ok && res.headers.get("content-type")?.startsWith("text/event-stream")) {
+      openedOnce = true; // refetch what changed meanwhile
+      openSource();
+    } else if (res && (res.ok || res.status === 401 || res.status === 403)) {
+      // Not logged in, or no realtime on this server: retrying won't help. A
+      // login or a page load opens the stream again.
       openedOnce = false;
+      failures = 0;
       setStatus("idle");
     } else {
-      setStatus("reconnecting");
+      retry();
     }
-  };
+  }, delay);
+  retryTimer = timer;
 }
 
 function closeSource(): void {
@@ -126,11 +153,16 @@ function closeSource(): void {
     clearTimeout(closeTimer);
     closeTimer = null;
   }
+  if (retryTimer !== null) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
   if (source) {
     source.close();
     source = null;
   }
   openedOnce = false;
+  failures = 0;
   setStatus("idle");
 }
 
@@ -140,7 +172,7 @@ function connectRealtime(): () => void {
     closeTimer = null;
   }
   refs += 1;
-  if (!source) openSource();
+  if (!source && retryTimer === null) openSource();
 
   let released = false;
   return () => {

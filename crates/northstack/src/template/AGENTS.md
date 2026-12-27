@@ -74,7 +74,7 @@ in its own commit (`just upgrade`, then follow the notes it prints).
 | Add a feature | `just new-feature <name>`, then the guide → "Building a feature" |
 | Change the schema | `just migration <name>`, write SQL, `just check` (column types: the guide → "Database") |
 | Add an endpoint | Function in `procedures.rs`, register in the feature's `mod.rs` |
-| Add a page | `web/app/<path>/page.tsx` (folders are URLs); data with `api.x.y.useQuery(input)` |
+| Add a page | `web/app/<path>/page.tsx` (folders are URLs); data with `api.x.y.useQuery(input)`; two or more independent queries in one component go in one `useQueries(...)`, because separate `useQuery` calls load one after another |
 | Run work later | A `Job` in `jobs.rs`; schedule it with `Cron` if it's periodic |
 | Test it | `server/tests/<feature>.rs` with `northstack::testing::{db, Client}` |
 | Test a user flow in the browser | `web/e2e/<flow>.spec.ts` (Playwright); run `just e2e` |

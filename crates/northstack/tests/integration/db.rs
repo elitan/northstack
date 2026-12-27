@@ -333,8 +333,11 @@ const SESSION_LOOKUP: &str = "
 const JOB_READY: &str = "
     SELECT EXISTS (
         SELECT 1 FROM northstack_jobs
-        WHERE (status = 'queued' AND run_at <= strftime('%Y-%m-%dT%H:%M:%f+00:00'))
-           OR (status = 'running' AND locked_until < strftime('%Y-%m-%dT%H:%M:%f+00:00')))";
+        WHERE status = 'queued' AND run_at <= strftime('%Y-%m-%dT%H:%M:%f+00:00')
+    ) OR EXISTS (
+        SELECT 1 FROM northstack_jobs
+        WHERE status = 'running' AND locked_until < strftime('%Y-%m-%dT%H:%M:%f+00:00')
+    )";
 
 /// An app's own query.
 const APP_QUERY: &str = "

@@ -44,6 +44,8 @@ use crate::orgs::OrgRole;
 
 const ADMIN_HTML: &str = include_str!("admin.html");
 const ADMIN_COOKIE: &str = "ns_admin";
+/// Takes as long as the backup does, so it has no request timeout.
+pub(crate) const RUN_BACKUP: &str = "/_admin/api/backups/run";
 const X_CONTENT_TYPE_OPTIONS: HeaderName = HeaderName::from_static("x-content-type-options");
 
 type AllowFn = Arc<dyn Fn(&AuthUser) -> bool + Send + Sync>;
@@ -261,7 +263,7 @@ pub(crate) fn router(
             axum::routing::post(clear_emails),
         )
         .route("/_admin/api/backups", axum::routing::get(list_backups))
-        .route("/_admin/api/backups/run", axum::routing::post(run_backup))
+        .route(RUN_BACKUP, axum::routing::post(run_backup))
         .route(
             "/_admin/api/backups/{id}/download",
             axum::routing::get(download_backup),
@@ -524,6 +526,14 @@ struct AdminJobRow {
     finished_at: Option<String>,
 }
 
+/// Few jobs run at once, so their own index finds them without reading the
+/// whole table. SQLite only uses it when the query names the status.
+const LIST_RUNNING_JOBS: &str = "SELECT id, kind, payload, status, attempts, max_attempts, run_at, last_error, created_at, finished_at
+    FROM northstack_jobs INDEXED BY northstack_jobs_expired
+    WHERE status = 'running'
+    ORDER BY id DESC
+    LIMIT 100";
+
 async fn list_jobs(
     State(st): State<AdminState>,
     headers: HeaderMap,
@@ -532,6 +542,12 @@ async fn list_jobs(
 ) -> Result<Json<Vec<AdminJobRow>>, RpcError> {
     check_auth(&st, &headers, &extensions, false)?;
     let status = q.status.as_deref().filter(|s| *s != "all" && !s.is_empty());
+    if status == Some("running") {
+        let rows = sqlx::query_as(LIST_RUNNING_JOBS)
+            .fetch_all(&st.pool)
+            .await?;
+        return Ok(Json(rows));
+    }
     let rows: Vec<AdminJobRow> = sqlx::query_as(
         "SELECT id, kind, payload, status, attempts, max_attempts, run_at, last_error, created_at, finished_at
          FROM northstack_jobs
@@ -753,25 +769,23 @@ async fn fetch_admin_user(pool: &SqlitePool, id: Uuid) -> sqlx::Result<Option<Ad
     .await
 }
 
+const LIST_USERS: &str = "SELECT u.id, u.email, u.name, u.blocked_at, u.blocked_reason,
+           (SELECT count(*) FROM northstack_sessions s
+            WHERE s.user_id = u.id
+              AND s.expires_at > strftime('%Y-%m-%dT%H:%M:%f+00:00')) AS session_count,
+           (SELECT count(*) FROM northstack_org_members m WHERE m.user_id = u.id) AS org_count,
+           u.created_at
+    FROM northstack_users u
+    ORDER BY u.created_at DESC
+    LIMIT 200";
+
 async fn list_users(
     State(st): State<AdminState>,
     headers: HeaderMap,
     extensions: axum::http::Extensions,
 ) -> Result<Json<Vec<AdminUserRow>>, RpcError> {
     check_auth(&st, &headers, &extensions, false)?;
-    let users: Vec<AdminUserRow> = sqlx::query_as(
-        "SELECT u.id, u.email, u.name, u.blocked_at, u.blocked_reason,
-                (SELECT count(*) FROM northstack_sessions s
-                 WHERE s.user_id = u.id
-                   AND s.expires_at > strftime('%Y-%m-%dT%H:%M:%f+00:00')) AS session_count,
-                (SELECT count(*) FROM northstack_org_members m WHERE m.user_id = u.id) AS org_count,
-                u.created_at
-         FROM northstack_users u
-         ORDER BY u.created_at DESC
-         LIMIT 200",
-    )
-    .fetch_all(&st.pool)
-    .await?;
+    let users: Vec<AdminUserRow> = sqlx::query_as(LIST_USERS).fetch_all(&st.pool).await?;
     Ok(Json(users))
 }
 
@@ -1229,22 +1243,20 @@ async fn fetch_admin_org(pool: &SqlitePool, id: Uuid) -> sqlx::Result<Option<Adm
     .await
 }
 
+const LIST_ORGS: &str = "SELECT o.id, o.name, o.slug,
+           (SELECT count(*) FROM northstack_org_members m WHERE m.org_id = o.id) AS member_count,
+           o.created_at
+    FROM northstack_orgs o
+    ORDER BY o.created_at DESC
+    LIMIT 200";
+
 async fn list_orgs(
     State(st): State<AdminState>,
     headers: HeaderMap,
     extensions: axum::http::Extensions,
 ) -> Result<Json<Vec<AdminOrgRow>>, RpcError> {
     check_auth(&st, &headers, &extensions, false)?;
-    let orgs: Vec<AdminOrgRow> = sqlx::query_as(
-        "SELECT o.id, o.name, o.slug,
-                (SELECT count(*) FROM northstack_org_members m WHERE m.org_id = o.id) AS member_count,
-                o.created_at
-         FROM northstack_orgs o
-         ORDER BY o.created_at DESC
-         LIMIT 200",
-    )
-    .fetch_all(&st.pool)
-    .await?;
+    let orgs: Vec<AdminOrgRow> = sqlx::query_as(LIST_ORGS).fetch_all(&st.pool).await?;
     Ok(Json(orgs))
 }
 
@@ -1678,25 +1690,23 @@ async fn fetch_admin_file(pool: &SqlitePool, id: Uuid) -> sqlx::Result<Option<Ad
     .await
 }
 
+const LIST_FILES: &str = "SELECT f.id, f.filename, f.content_type, f.size_bytes, f.public,
+           f.uploaded_by, u.email AS uploader_email,
+           f.org_id, o.name AS org_name,
+           f.created_at
+    FROM northstack_files f
+    LEFT JOIN northstack_users u ON u.id = f.uploaded_by
+    LEFT JOIN northstack_orgs o ON o.id = f.org_id
+    ORDER BY f.created_at DESC
+    LIMIT 200";
+
 async fn list_files(
     State(st): State<AdminState>,
     headers: HeaderMap,
     extensions: axum::http::Extensions,
 ) -> Result<Json<Vec<AdminFileRow>>, RpcError> {
     check_auth(&st, &headers, &extensions, false)?;
-    let files: Vec<AdminFileRow> = sqlx::query_as(
-        "SELECT f.id, f.filename, f.content_type, f.size_bytes, f.public,
-                f.uploaded_by, u.email AS uploader_email,
-                f.org_id, o.name AS org_name,
-                f.created_at
-         FROM northstack_files f
-         LEFT JOIN northstack_users u ON u.id = f.uploaded_by
-         LEFT JOIN northstack_orgs o ON o.id = f.org_id
-         ORDER BY f.created_at DESC
-         LIMIT 200",
-    )
-    .fetch_all(&st.pool)
-    .await?;
+    let files: Vec<AdminFileRow> = sqlx::query_as(LIST_FILES).fetch_all(&st.pool).await?;
     Ok(Json(files))
 }
 
@@ -1832,11 +1842,18 @@ async fn run_backup(
     let actor = check_auth(&st, &headers, &extensions, true)?;
     let cfg = st
         .backups
-        .as_ref()
         .ok_or_else(|| RpcError::bad_request("backups are not configured on App"))?;
-    let rec = crate::backup::run(&st.pool, cfg).await?;
-    record_audit(&st.pool, &actor, "backup.run", "backup", &rec.key, "").await;
-    Ok(Json(rec))
+    let turn = crate::backup::turn(&st.pool)
+        .try_lock_owned()
+        .map_err(|_| RpcError::conflict("a backup is already running"))?;
+    // In its own task: it takes minutes with a large database, and must be
+    // finished and recorded also if the browser doesn't wait for it.
+    let backup = tokio::spawn(async move {
+        let rec = crate::backup::run_in_turn(&st.pool, &cfg, turn).await?;
+        record_audit(&st.pool, &actor, "backup.run", "backup", &rec.key, "").await;
+        Ok::<_, RpcError>(rec)
+    });
+    Ok(Json(backup.await.map_err(RpcError::internal)??))
 }
 
 async fn download_backup(
@@ -2217,4 +2234,34 @@ fn hex_encode(bytes: &[u8]) -> String {
         let _ = write!(out, "{b:02x}");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::migrate::Migrator;
+
+    #[tokio::test]
+    async fn lists_read_from_an_index() {
+        static NONE: Migrator = Migrator::DEFAULT;
+        let db = crate::testing::db(&NONE).await;
+        for (sql, index) in [
+            (LIST_USERS, "northstack_users_created"),
+            (LIST_ORGS, "northstack_orgs_created"),
+            (LIST_FILES, "northstack_files_created"),
+            (LIST_RUNNING_JOBS, "northstack_jobs_expired"),
+        ] {
+            let explain = sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}"));
+            let steps = sqlx::query(explain).fetch_all(&*db).await.unwrap();
+            let steps: Vec<String> = steps.iter().map(|r| r.get("detail")).collect();
+            let plan = steps.join("\n");
+            assert!(plan.contains(&format!("USING INDEX {index}")), "{plan}");
+            // Only the few running jobs may be sorted.
+            assert_eq!(
+                plan.contains("TEMP B-TREE"),
+                sql == LIST_RUNNING_JOBS,
+                "{plan}"
+            );
+        }
+    }
 }

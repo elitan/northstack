@@ -1,16 +1,25 @@
 //! SQLite backup (`VACUUM INTO`), retention pruning, restore, and cron/job integration.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use axum::extract::{Path, Query, State};
+use axum::body::{Body, Bytes};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, put};
-use northstack::testing::db;
-use northstack::{App, BackupConfig, S3Config, Storage};
+use northstack::testing::{Client, db};
+use northstack::{Admin, App, BackupConfig, BackupRecord, S3Config, Storage};
+use sqlx::SqlitePool;
 use sqlx::migrate::Migrator;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::downloads::{ChannelStream, Chunk, s3_at, serve};
 
 static NONE: Migrator = Migrator::DEFAULT;
+/// Fails a test that hangs; how long things take never decides a result.
+const HANGS: Duration = Duration::from_secs(120);
 
 #[tokio::test]
 async fn backup_prune_and_restore_round_trip() {
@@ -208,4 +217,266 @@ async fn restore_and_retention_see_every_page_of_backups_in_s3() {
         .unwrap();
     assert_eq!(latest, Some(new.key));
     server.abort();
+}
+
+/// Let this much time pass at once.
+async fn pass(secs: u64) {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(secs)).await;
+    tokio::time::resume();
+}
+
+async fn eventually<T>(mut check: impl AsyncFnMut() -> Option<T>) -> T {
+    let found = async {
+        loop {
+            if let Some(found) = check().await {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    };
+    tokio::time::timeout(HANGS, found).await.expect("hangs")
+}
+
+/// A directory with a database as a crash leaves it: with changes in its WAL.
+struct Database(PathBuf);
+
+impl Database {
+    const FILES: [(&str, &str); 3] = [
+        ("app.db", "old"),
+        ("app.db-wal", "wal"),
+        ("app.db-shm", "shm"),
+    ];
+
+    fn new() -> Self {
+        let name = format!("northstack-restore-{}", northstack::uuid::Uuid::new_v4());
+        let dir = std::env::temp_dir().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        for (name, content) in Self::FILES {
+            std::fs::write(dir.join(name), content).unwrap();
+        }
+        Self(dir)
+    }
+
+    fn files(&self) -> BTreeMap<String, Vec<u8>> {
+        let files = std::fs::read_dir(&self.0).unwrap().map(|f| f.unwrap());
+        files
+            .map(|f| {
+                (
+                    f.file_name().into_string().unwrap(),
+                    std::fs::read(f.path()).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    /// Wait until the restore has written this much of its download.
+    async fn downloaded(&self, bytes: usize) {
+        eventually(async || {
+            let files = std::fs::read_dir(&self.0).unwrap().map(|f| f.unwrap());
+            files
+                .filter(|f| f.file_name().to_str().unwrap().contains("restore-"))
+                .any(|f| f.metadata().is_ok_and(|m| m.len() == bytes as u64))
+                .then_some(())
+        })
+        .await
+    }
+}
+
+impl Drop for Database {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Start to restore a backup of 30,000 bytes, which S3 sends as the test says.
+async fn start_restore(
+    database: &Database,
+) -> (
+    mpsc::Sender<Chunk>,
+    tokio::task::JoinHandle<anyhow::Result<u64>>,
+) {
+    let (send, script) = mpsc::channel(1);
+    let script = Arc::new(Mutex::new(Some(script)));
+    let object = get(move || async move {
+        let script = script.lock().unwrap().take().unwrap();
+        let body = Body::from_stream(ChannelStream(script));
+        ([("content-length", "30000")], body)
+    });
+    let storage = s3_at(serve(axum::Router::new().route("/bucket/a.db", object)).await);
+    let target = database.0.join("app.db");
+    let restore =
+        tokio::spawn(async move { northstack::backup::restore(&storage, "a.db", &target).await });
+    (send, restore)
+}
+
+fn part(first: bool) -> Chunk {
+    let mut bytes = vec![7; 10_000];
+    if first {
+        bytes[..16].copy_from_slice(b"SQLite format 3\0");
+    }
+    Ok(bytes.into())
+}
+
+/// A large backup takes longer than other S3 requests may (60 s).
+#[tokio::test]
+async fn restore_takes_as_long_as_data_keeps_coming() {
+    let database = Database::new();
+    let (s3, restore) = start_restore(&database).await;
+    s3.send(part(true)).await.unwrap();
+    for bytes in [10_000, 20_000] {
+        database.downloaded(bytes).await;
+        pass(45).await;
+        s3.send(part(false)).await.unwrap();
+    }
+    drop(s3);
+    assert_eq!(restore.await.unwrap().unwrap(), 30_000);
+    let files = database.files();
+    assert_eq!(files.keys().collect::<Vec<_>>(), ["app.db"]);
+    assert_eq!(files["app.db"][..16], *b"SQLite format 3\0");
+    assert_eq!(files["app.db"].len(), 30_000);
+}
+
+#[tokio::test]
+async fn a_restore_that_fails_leaves_the_database_alone() {
+    let database = Database::new();
+    let before = database.files();
+    for fault in ["silent", "dropped", "short"] {
+        let (s3, restore) = start_restore(&database).await;
+        s3.send(part(true)).await.unwrap();
+        database.downloaded(10_000).await;
+        assert_eq!(database.files().len(), before.len() + 1);
+        match fault {
+            "silent" => pass(61).await,
+            "dropped" => s3.send(Err(std::io::Error::other("gone"))).await.unwrap(),
+            _ => drop(s3),
+        }
+        let err = tokio::time::timeout(HANGS, restore).await.expect(fault);
+        let err = format!("{:#}", err.unwrap().unwrap_err());
+        assert!(err.contains("the database is unchanged"), "{fault}: {err}");
+        assert_eq!(database.files(), before, "{fault}");
+    }
+}
+
+/// An upload that S3 has received: its size, and how to answer it.
+type Upload = (usize, oneshot::Sender<StatusCode>);
+
+/// An S3 that answers uploads when the test says so.
+async fn slow_s3() -> (Storage, mpsc::UnboundedReceiver<Upload>) {
+    let (received, uploads) = mpsc::unbounded_channel();
+    let upload = put(move |body: Bytes| async move {
+        let (answer, wait) = oneshot::channel();
+        received.send((body.len(), answer)).unwrap();
+        match wait.await {
+            Ok(status) => status,
+            Err(_) => std::future::pending().await,
+        }
+    });
+    let router = axum::Router::new()
+        .route(
+            "/bucket",
+            get(|| async { "<ListBucketResult></ListBucketResult>" }),
+        )
+        .route("/bucket/{*key}", upload)
+        .layer(DefaultBodyLimit::disable());
+    (s3_at(serve(router).await), uploads)
+}
+
+/// Large uploads get a second per 250 KB on top of the 60 s.
+#[tokio::test]
+async fn an_upload_may_take_longer_the_larger_it_is() {
+    let (storage, mut uploads) = slow_s3().await;
+    for (size, answered_after, silent_for) in [(10_000_000, 95, 101), (1_000, 55, 61)] {
+        let start = || {
+            let storage = storage.clone();
+            tokio::spawn(async move { storage.put("a", &vec![7; size], "x/y").await })
+        };
+        let upload = start();
+        let (received, answer) = uploads.recv().await.unwrap();
+        assert_eq!(received, size);
+        pass(answered_after).await;
+        answer.send(StatusCode::OK).unwrap();
+        upload.await.unwrap().unwrap();
+
+        let upload = start();
+        let _silent = uploads.recv().await.unwrap();
+        pass(silent_for).await;
+        let err = tokio::time::timeout(HANGS, upload).await.expect("no limit");
+        let err = format!("{:#}", err.unwrap().unwrap_err());
+        assert!(err.contains("timed out"), "{err}");
+    }
+}
+
+fn admin(pool: &SqlitePool, storage: Storage) -> Client {
+    let app = App::<()>::new()
+        .admin(Admin::default().token("tok"))
+        .backups(BackupConfig::new(storage));
+    let router = app.router((), pool.clone(), Duration::from_secs(30));
+    Client::new(router).with_header("authorization", "Bearer tok")
+}
+
+async fn click_run_backup(admin: Client) -> (StatusCode, Vec<u8>) {
+    admin.post_raw("/_admin/api/backups/run", Vec::new()).await
+}
+
+async fn history(pool: &SqlitePool) -> Vec<BackupRecord> {
+    northstack::backup::history(pool, 10).await.unwrap()
+}
+
+#[tokio::test]
+async fn admin_backup_outlives_the_request_timeout_and_runs_alone() {
+    let db = db(&NONE).await;
+    let (storage, mut uploads) = slow_s3().await;
+    let admin = admin(&db, storage);
+    let click = tokio::spawn(click_run_backup(admin.clone()));
+    let (_, answer) = uploads.recv().await.unwrap();
+    pass(45).await;
+
+    let (status, body) = click_run_backup(admin.clone()).await;
+    assert_eq!(status, 409);
+    let body = String::from_utf8(body).unwrap();
+    assert!(body.contains("a backup is already running"), "{body}");
+
+    // The scheduled job waits for its turn: meanwhile, another database is
+    // backed up several times.
+    let dir = std::env::temp_dir().join(format!("northstack-{}", northstack::uuid::Uuid::new_v4()));
+    let local = BackupConfig::new(Storage::local(&dir));
+    let other = self::db(&NONE).await;
+    let mut scheduled = std::pin::pin!(northstack::backup::run(&db, &local));
+    let others = async {
+        for _ in 0..3 {
+            northstack::backup::run(&other, &local).await.unwrap();
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = &mut scheduled => panic!("two backups of one database at once"),
+        _ = others => {}
+    }
+
+    answer.send(StatusCode::OK).unwrap();
+    let (status, body) = click.await.unwrap();
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    scheduled.await.unwrap();
+    let statuses: Vec<_> = history(&db).await.into_iter().map(|b| b.status).collect();
+    assert_eq!(statuses, ["ok", "ok"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn admin_backup_is_recorded_after_the_browser_left() {
+    for (answer_with, status) in [
+        (StatusCode::INTERNAL_SERVER_ERROR, "failed"),
+        (StatusCode::OK, "ok"),
+    ] {
+        let db = db(&NONE).await;
+        let (storage, mut uploads) = slow_s3().await;
+        let click = tokio::spawn(click_run_backup(admin(&db, storage)));
+        let (_, answer) = uploads.recv().await.unwrap();
+        click.abort();
+        assert!(click.await.unwrap_err().is_cancelled());
+        answer.send(answer_with).unwrap();
+        let recorded = eventually(async || history(&db).await.pop()).await;
+        assert_eq!(recorded.status, status);
+    }
 }

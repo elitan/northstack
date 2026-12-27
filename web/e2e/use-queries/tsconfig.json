@@ -1,0 +1,7 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "paths": { "northstack": ["../../northstack/index.ts"] }
+  },
+  "include": ["**/*.ts", "**/*.tsx"]
+}

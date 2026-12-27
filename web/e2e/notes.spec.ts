@@ -42,6 +42,8 @@ test("notes: create, count, filter, edit, delete", async ({ page }) => {
   await row.getByRole("link", { name: title }).click();
   await expect(page).toHaveURL(/\/notes\/[0-9a-f-]{36}$/);
   const url = page.url();
+  // The URL changes before the page does, and the list has a "Title" field too.
+  await expect(page.getByLabel("Title")).toHaveValue(title);
   await page.getByLabel("Title").fill(`${title} edited`);
   await page.getByLabel("Body").fill("one two three four five");
   await page.getByRole("button", { name: "Save" }).click();
@@ -85,4 +87,79 @@ test("notes: live SSE updates across two tabs", async ({ browser }) => {
   } finally {
     await ctx.close();
   }
+});
+
+/** Runs in the page before the app: a fake server with one note whose job died. */
+function installDeadJob() {
+  const note = (id: string) => ({
+    id, title: `Note ${id}`, body: "", done: false, priority: "normal",
+    wordCount: null as number | null, updatedAt: "2026-01-01T00:00:00Z",
+  });
+  const fake = { notes: [note("1")], sent: { list: 0, stats: 0 } };
+  Object.assign(window, { fake });
+  window.EventSource = class extends EventTarget {
+    close() {}
+  } as unknown as typeof EventSource;
+  window.fetch = async (input) => {
+    const name = String(input).split("notes.")[1];
+    if (name === "list" || name === "stats") fake.sent[name] += 1;
+    if (name === "create") fake.notes = [note(String(fake.notes.length + 1)), ...fake.notes];
+    const uncounted = fake.notes.filter((n) => n.wordCount === null).length;
+    const stats = { total: fake.notes.length, done: 0, words: 0, uncounted };
+    return Response.json(name === "list" ? { notes: fake.notes } : name === "stats" ? stats : fake.notes[0]);
+  };
+}
+declare const fake: { notes: { wordCount: number | null }[]; sent: { list: number; stats: number } };
+
+test("notes: polling for a word count slows down, gives up, and starts again for a new note", async ({ page }) => {
+  await page.addInitScript(installDeadJob);
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.goto("/");
+  await expect(page.locator("li")).toContainText("not counted yet");
+  await page.clock.pauseAt(new Date("2026-01-01T06:00:00Z")); // hours later: it has given up
+
+  /** Let `ms` pass, and the page handle the answers. */
+  const wait = async (ms: number) => {
+    await page.clock.runFor(ms);
+    await page.evaluate(async () => {
+      for (let i = 0; i < 20; i++) {
+        await new Promise((resolve) => {
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = resolve;
+          port2.postMessage(0);
+        });
+      }
+    });
+    await page.clock.runFor(1);
+  };
+  /** The requests sent while `ms` pass; each poll is answered before the next step. */
+  const during = async (ms: number, step: number) => {
+    const before = await page.evaluate(() => ({ ...fake.sent }));
+    for (let passed = 0; passed < ms; passed += step) await wait(step);
+    const after = await page.evaluate(() => ({ ...fake.sent }));
+    return [after.list - before.list, after.stats - before.stats];
+  };
+  const addNote = async (total: number) => {
+    await page.getByLabel("Title").fill("New");
+    await page.getByRole("button", { name: "Add note" }).click();
+    await expect(async () => {
+      await wait(1);
+      expect(await page.locator("li").count()).toBe(total);
+    }).toPass();
+  };
+  await wait(1);
+  expect(await during(10_000, 2_500)).toEqual([0, 0]);
+
+  await addNote(2);
+  for (const sent of await during(1_000, 250)) expect(sent).toBeGreaterThanOrEqual(3);
+  await during(30_000, 2_500);
+  for (const sent of await during(3_000, 250)) expect(sent).toBeLessThanOrEqual(1);
+  await during(45_000, 2_500);
+  expect(await during(10_000, 2_500)).toEqual([0, 0]);
+
+  // Another one, whose job finishes: its count shows at the next poll.
+  await addNote(3);
+  await page.evaluate(() => (fake.notes = fake.notes.map((n, i) => (i === 0 ? { ...n, wordCount: 7 } : n))));
+  await wait(250);
+  await expect(page.locator("li").first()).toContainText("7 words");
 });

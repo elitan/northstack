@@ -6,14 +6,15 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { pollWhile, uncounted } from "../../components/poll";
 import { PrioritySelect } from "../../components/priority";
 
 export default function NotePage({ params }: PageProps<{ id: string }>) {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(params.id)) notFound();
   const note = api.notes.get.useQuery(
     { id: params.id },
-    // Word count resets when the body changes: poll until the background job finishes.
-    { refetchInterval: (data) => (data?.wordCount === null ? 250 : false) },
+    // Word count resets when the body changes: poll while the background job runs.
+    { refetchInterval: (data) => pollWhile("note", uncounted(data && [data])) },
   );
   return (
     <div className="space-y-4">
@@ -50,7 +51,7 @@ function EditNote({ note }: { note: Note }) {
           <Input value={title} onChange={(e) => setTitle(e.target.value)} aria-label="Title" />
           <Textarea value={body} onChange={(e) => setBody(e.target.value)} aria-label="Body" rows={8} />
           <p className="text-xs text-muted-foreground">
-            {note.wordCount === null ? "Counting words…" : `${note.wordCount} words`} · updated{" "}
+            {note.wordCount === null ? "Words not counted yet" : `${note.wordCount} words`} · updated{" "}
             {new Date(note.updatedAt).toLocaleString()}
           </p>
           <div className="flex flex-wrap items-center gap-2">

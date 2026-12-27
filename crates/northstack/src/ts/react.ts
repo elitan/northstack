@@ -1,4 +1,10 @@
-import { QueryClient, useMutation as useTanstackMutation, useSuspenseQuery } from "@tanstack/react-query";
+import {
+  QueryClient,
+  useMutation as useTanstackMutation,
+  useQueryErrorResetBoundary,
+  useSuspenseQueries,
+  useSuspenseQuery,
+} from "@tanstack/react-query";
 import { call, type Input, type MutationName, type Output, type QueryName, RpcClientError } from "./client";
 
 /** One cache for the whole app. */
@@ -17,6 +23,19 @@ export function refresh(): Promise<void> {
   return queryClient.invalidateQueries();
 }
 
+/**
+ * Internal: forget the queries whose first load failed. The router does this when
+ * the user leaves the page: a kept error would be thrown again on the next visit,
+ * without asking the server. (Not earlier: rendering must see the same error, or
+ * a page that keeps failing would ask forever.)
+ */
+export function forgetFailedQueries(): void {
+  queryClient.removeQueries({
+    type: "inactive",
+    predicate: ({ state }) => state.status === "error" && state.data === undefined,
+  });
+}
+
 const SESSION_MUTATIONS = new Set([
   "auth.login",
   "auth.signup",
@@ -30,20 +49,60 @@ const SESSION_MUTATIONS = new Set([
 
 let onSessionChange: (() => void) | null = null;
 
-/** Internal hook registered by `realtime.ts` to refresh the SSE stream on auth/org changes. */
+/** Internal hook registered by `realtime.ts` to reopen the SSE stream as the new user or organization. */
 export function setSessionChangeHandler(fn: () => void): void {
   onSessionChange = fn;
 }
 
-function notifyIfSessionChanged(name: string): void {
-  if (SESSION_MUTATIONS.has(name)) {
-    onSessionChange?.();
+// The browser's other tabs share the session, so they start over too.
+const otherTabs = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("northstack-session");
+otherTabs?.addEventListener("message", startOver);
+
+let startingOver: Promise<void> | null = null;
+
+/** Internal: the page's queries are loading for the first time since the session changed. */
+export const isStartingOver = () => startingOver !== null;
+
+function startOver(): void {
+  onSessionChange?.();
+  // Both also drop the answers of requests in flight.
+  queryClient.removeQueries({ type: "inactive" });
+  const done = queryClient.resetQueries().finally(() => {
+    if (startingOver === done) startingOver = null;
+  });
+  startingOver = done;
+}
+
+/**
+ * Forget all loaded data, because another user or organization is active now.
+ * What's on the page loads again, here and in the browser's other tabs. The
+ * built-in `auth.*` and `orgs.*` mutations do this by themselves; call it after
+ * your own login, logout or switch succeeded, before you navigate.
+ */
+export function sessionChanged(): void {
+  otherTabs?.postMessage(null);
+  startOver();
+}
+
+function changesSession(name: string, input: unknown): boolean {
+  if (name === "orgs.removeMember") {
+    // Only leaving yourself does, not removing somebody else.
+    const me = queryClient.getQueryData<{ user: { id: string } } | null>(["auth", "me", null]);
+    if (me && me.user.id !== (input as { userId: string }).userId) return false;
   }
+  return SESSION_MUTATIONS.has(name);
 }
 
 type QueryOptions<K extends QueryName> = {
   /** Poll: refetch every N ms (or decide from the current data; false stops). */
   refetchInterval?: number | false | ((data: Output<K> | undefined) => number | false);
+};
+
+/** One query for `useQueries`, made by `api.x.y.query(input)`. */
+type QueryRequest<T> = {
+  queryKey: unknown[];
+  queryFn: (context: { signal: AbortSignal }) => Promise<T>;
+  refetchInterval: number | false | undefined | ((query: { state: { data: T | undefined } }) => number | false);
 };
 
 /**
@@ -56,6 +115,14 @@ type QueryOptions<K extends QueryName> = {
 export function query<K extends QueryName>(name: K) {
   // `as string`: with no queries at all, K is `never` and has no methods.
   const path = (name as string).split(".");
+  const request = (input: Input<K>, options?: QueryOptions<K>): QueryRequest<Output<K>> => {
+    const interval = options?.refetchInterval;
+    return {
+      queryKey: [...path, input ?? null],
+      queryFn: ({ signal }) => call(name, input, { signal }),
+      refetchInterval: typeof interval === "function" ? (q) => interval(q.state.data) : interval,
+    };
+  };
   return {
     name,
     /**
@@ -63,17 +130,43 @@ export function query<K extends QueryName>(name: K) {
      * page's loading.tsx shows meanwhile) and returns it, never undefined.
      * Errors go to the page's error.tsx; NOT_FOUND shows not-found.tsx.
      */
-    useQuery: (input: Input<K>, options?: QueryOptions<K>): Output<K> => {
-      const interval = options?.refetchInterval;
-      return useSuspenseQuery<Output<K>, RpcClientError>({
-        queryKey: [...path, input ?? null],
-        queryFn: ({ signal }) => call(name, input, { signal }),
-        refetchInterval: typeof interval === "function" ? (q) => interval(q.state.data) : interval,
-      }).data;
-    },
+    useQuery: (input: Input<K>, options?: QueryOptions<K>): Output<K> =>
+      useSuspenseQuery(request(input, options)).data,
+    /** The same query for `useQueries`, which loads several at once. */
+    query: request,
     /** Call the procedure directly, outside React. */
     call: (input: Input<K>) => call(name, input),
   };
+}
+
+/**
+ * Read several queries at once. Separate `useQuery` calls in one component
+ * load one after another, a round trip each, because the first suspends:
+ *
+ * ```ts
+ * const [note, stats] = useQueries(api.notes.get.query({ id }), api.notes.stats.query(null));
+ * ```
+ *
+ * Suspends until all have loaded, then returns their data in order, never
+ * undefined. The first one to fail shows its error at once. Errors, polling
+ * and refetching work as with `useQuery`.
+ */
+export function useQueries<T extends unknown[]>(...queries: { [I in keyof T]: QueryRequest<T[I]> }): T {
+  const { isReset } = useQueryErrorResetBoundary();
+  const withoutData = () =>
+    queries
+      .map(({ queryKey }) => queryClient.getQueryCache().find({ queryKey }))
+      .filter((query) => query !== undefined && query.state.data === undefined);
+  // On its own, useSuspenseQueries throws an error only once every query has
+  // answered. So look for one first (not after "Try again", which refetches it),
+  // and suspend on a promise that also ends at the first failure.
+  const failed = isReset() ? undefined : withoutData().find((query) => query?.state.status === "error");
+  if (failed) throw failed.state.error;
+  try {
+    return useSuspenseQueries({ queries }).map((result) => result.data) as T;
+  } catch (thrown) {
+    throw thrown instanceof Promise ? Promise.all(withoutData().map((query) => query?.promise)) : thrown;
+  }
 }
 
 /**
@@ -87,6 +180,8 @@ export function query<K extends QueryName>(name: K) {
  * After a mutation succeeds, every query on the page refetches, so it shows
  * fresh data without listing what changed. `onSuccess` runs first: navigate
  * away there (e.g. after a delete) and the old page isn't refetched.
+ * Mutations that change the session (`auth.login`, `orgs.setActive`, ...) forget
+ * all loaded data instead, before `onSuccess`: see `sessionChanged`.
  */
 export function mutation<K extends MutationName>(name: K) {
   return {
@@ -95,16 +190,17 @@ export function mutation<K extends MutationName>(name: K) {
       useTanstackMutation<Output<K>, RpcClientError, Input<K>>({
         mutationFn: (input) => call(name, input),
         onSuccess: async (data, input) => {
-          notifyIfSessionChanged(name as string);
+          const newSession = changesSession(name, input);
+          if (newSession) sessionChanged();
           await options?.onSuccess?.(data, input);
-          await queryClient.invalidateQueries();
+          if (!newSession) await queryClient.invalidateQueries();
         },
       }),
     /** Call it directly (e.g. from an event handler), then refetch queries. */
     call: async (input: Input<K>): Promise<Output<K>> => {
       const out = await call(name, input);
-      notifyIfSessionChanged(name as string);
-      await queryClient.invalidateQueries();
+      if (changesSession(name, input)) sessionChanged();
+      else await queryClient.invalidateQueries();
       return out;
     },
   };

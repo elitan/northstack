@@ -19,6 +19,7 @@ pub mod backup;
 mod cleanup;
 pub mod cli;
 pub mod codegen;
+mod compress;
 pub mod cpu;
 pub mod cron;
 pub mod db;

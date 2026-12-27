@@ -13,16 +13,43 @@
 //! - When `S3_BUCKET` is not set, uses local disk under `STORAGE_DIR` (default
 //!   `data/storage`).
 
+use std::io::{Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context as TaskContext, Poll, ready};
 use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
+use axum::body::{Body, BodyDataStream, Bytes};
 use chrono::{DateTime, Utc};
+use futures_core::Stream;
 use hmac::{Hmac, Mac};
 use reqwest::Method;
 use sha2::{Digest, Sha256};
+use tokio::task::JoinHandle;
 
 type HmacSha256 = Hmac<Sha256>;
+
+/// Time limit for a whole S3 request, body included. Uploads get more, see
+/// [`upload_timeout`]. Streamed downloads don't have one, because they last as
+/// long as the client needs.
+const S3_TIMEOUT: Duration = Duration::from_secs(60);
+/// An upload to S3 may be this slow on average (2 Mbit/s), in bytes per second.
+const MIN_UPLOAD_SPEED: u64 = 250_000;
+/// The most that S3 takes in one request.
+const S3_MAX_PUT: usize = 5 << 30;
+/// How long S3 may stay silent before a request, or a streamed body, fails.
+const S3_READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// Local files up to this size are read in one go, which costs the least CPU.
+const SMALL_FILE: u64 = 1024 * 1024;
+/// Read size for larger local files, and so the memory one download needs.
+const CHUNK: u64 = 256 * 1024;
+
+/// Uploads from this size are hashed (for the S3 signature) on a blocking
+/// thread. Handing one over costs about 10 µs; hashing 64 KB takes up to 260 µs.
+const BIG_UPLOAD: usize = 64 * 1024;
 
 /// Configuration for an S3-compatible bucket (AWS S3, R2, Tigris, MinIO, ...).
 #[derive(Debug, Clone)]
@@ -53,12 +80,68 @@ pub struct ObjectMeta {
     pub modified_at: Option<DateTime<Utc>>,
 }
 
+/// One range of an HTTP `Range` header. Offsets are not checked against the
+/// object's size yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ByteRange {
+    /// `bytes=a-`
+    From(u64),
+    /// `bytes=a-b`, both ends included.
+    Between(u64, u64),
+    /// `bytes=-n`: the last `n` bytes.
+    Last(u64),
+}
+
+impl ByteRange {
+    /// The offsets this selects in an object of `total` bytes, or `None` if it
+    /// selects nothing.
+    fn resolve(self, total: u64) -> Option<Range<u64>> {
+        let range = match self {
+            Self::From(start) => start..total,
+            Self::Between(start, last) => start..last.saturating_add(1).min(total),
+            Self::Last(n) => total.saturating_sub(n)..total,
+        };
+        (!range.is_empty()).then_some(range)
+    }
+
+    fn header(self) -> String {
+        match self {
+            Self::From(start) => format!("bytes={start}-"),
+            Self::Between(start, last) => format!("bytes={start}-{last}"),
+            Self::Last(n) => format!("bytes=-{n}"),
+        }
+    }
+}
+
+/// Result of [`Storage::open`].
+pub(crate) enum Opened {
+    NotFound,
+    /// The requested range lies outside the object.
+    RangeNotSatisfiable,
+    Found(ObjectStream),
+}
+
+/// An object that is read while it is being sent.
+pub(crate) struct ObjectStream {
+    /// Fails if the storage delivers fewer (or more) bytes than `len`. Dropping
+    /// it stops the read and closes the S3 connection.
+    pub body: Body,
+    /// Bytes in `body`.
+    pub len: u64,
+    /// The part of the object in `body` and the object's full size. `None` when
+    /// `body` is the whole object.
+    pub part: Option<(Range<u64>, u64)>,
+}
+
 #[derive(Debug, Clone)]
 enum Backend {
     Local(PathBuf),
     S3 {
         cfg: S3Config,
         http: reqwest::Client,
+        /// For uploads: reqwest counts the time it takes to send a body as
+        /// silence, so a read timeout would limit the whole upload.
+        uploads: reqwest::Client,
     },
 }
 
@@ -78,12 +161,21 @@ impl Storage {
 
     /// Store files in an S3-compatible bucket using AWS Signature V4.
     pub fn s3(cfg: S3Config) -> Self {
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(60))
-            .build()
-            .expect("build storage reqwest client");
+        let client = |builder: reqwest::ClientBuilder| {
+            builder
+                // HTTP/2 (on as soon as an app enables it in reqwest) would put all
+                // downloads on one connection with one receive window: a few clients
+                // that stop reading fill it, and every other S3 request hangs.
+                .http1_only()
+                .build()
+                .expect("build storage reqwest client")
+        };
         Self {
-            backend: Backend::S3 { cfg, http },
+            backend: Backend::S3 {
+                cfg,
+                http: client(reqwest::Client::builder().read_timeout(S3_READ_TIMEOUT)),
+                uploads: client(reqwest::Client::builder()),
+            },
         }
     }
 
@@ -106,6 +198,17 @@ impl Storage {
 
     /// Upload or overwrite an object at `key`.
     pub async fn put(&self, key: &str, bytes: &[u8], content_type: &str) -> anyhow::Result<()> {
+        self.put_bytes(key, Bytes::copy_from_slice(bytes), content_type)
+            .await
+    }
+
+    /// Like [`Storage::put`], without copying the data.
+    pub(crate) async fn put_bytes(
+        &self,
+        key: &str,
+        bytes: Bytes,
+        content_type: &str,
+    ) -> anyhow::Result<()> {
         validate_key(key)?;
         match &self.backend {
             Backend::Local(root) => {
@@ -118,21 +221,30 @@ impl Storage {
                 tokio::fs::rename(&tmp, &path).await?;
                 Ok(())
             }
-            Backend::S3 { cfg, http } => {
+            Backend::S3 { cfg, uploads, .. } => {
                 let full_key = prefixed_key(&cfg.prefix, key);
-                let (url, headers) =
-                    sign_s3_request(cfg, &Method::PUT, &full_key, &[], bytes, Some(content_type))?;
-                let res = http
+                let hash = payload_hash(&bytes).await?;
+                let size = bytes.len();
+                let hint = if size > S3_MAX_PUT {
+                    " (S3 takes at most 5 GB in one upload)"
+                } else {
+                    ""
+                };
+                let (url, mut headers) =
+                    sign_s3_request_at(cfg, &Method::PUT, &full_key, &[], &hash, Utc::now())?;
+                headers.insert(reqwest::header::CONTENT_TYPE, content_type.parse()?);
+                let res = uploads
                     .put(&url)
+                    .timeout(upload_timeout(size))
                     .headers(headers)
-                    .body(bytes.to_vec())
+                    .body(bytes)
                     .send()
                     .await
-                    .with_context(|| format!("S3 PUT {key}"))?;
+                    .with_context(|| format!("S3 PUT {key} of {size} bytes{hint}"))?;
                 if !res.status().is_success() {
                     let status = res.status();
                     let body = res.text().await.unwrap_or_default();
-                    bail!("S3 PUT {key} failed ({status}): {body}");
+                    bail!("S3 PUT {key} of {size} bytes failed{hint} ({status}): {body}");
                 }
                 Ok(())
             }
@@ -159,11 +271,12 @@ impl Storage {
                     Err(e) => Err(e.into()),
                 }
             }
-            Backend::S3 { cfg, http } => {
+            Backend::S3 { cfg, http, .. } => {
                 let full_key = prefixed_key(&cfg.prefix, key);
-                let (url, headers) = sign_s3_request(cfg, &Method::GET, &full_key, &[], &[], None)?;
+                let (url, headers) = sign_s3_request(cfg, &Method::GET, &full_key, &[])?;
                 let res = http
                     .get(&url)
+                    .timeout(S3_TIMEOUT)
                     .headers(headers)
                     .send()
                     .await
@@ -191,6 +304,70 @@ impl Storage {
         }
     }
 
+    /// Open an object, or one range of it, for streaming: the data is read as
+    /// the body is consumed, never all at once. `size` is the object's size if
+    /// known, for S3 servers that don't say how much they send.
+    pub(crate) async fn open(
+        &self,
+        key: &str,
+        size: Option<u64>,
+        range: Option<ByteRange>,
+    ) -> anyhow::Result<Opened> {
+        validate_key(key)?;
+        match &self.backend {
+            Backend::Local(root) => {
+                let path = root.join(key);
+                tokio::task::spawn_blocking(move || open_local(&path, range))
+                    .await?
+                    .with_context(|| format!("opening {key}"))
+            }
+            Backend::S3 { cfg, http, .. } => {
+                let full_key = prefixed_key(&cfg.prefix, key);
+                let (url, headers) = sign_s3_request(cfg, &Method::GET, &full_key, &[])?;
+                // Without this header a server may choose to send it gzipped.
+                let mut req = http
+                    .get(&url)
+                    .headers(headers)
+                    .header(reqwest::header::ACCEPT_ENCODING, "identity");
+                if let Some(range) = range {
+                    req = req.header(reqwest::header::RANGE, range.header());
+                }
+                let res = req.send().await.with_context(|| format!("S3 GET {key}"))?;
+                match res.status() {
+                    reqwest::StatusCode::NOT_FOUND => return Ok(Opened::NotFound),
+                    reqwest::StatusCode::RANGE_NOT_SATISFIABLE => {
+                        return Ok(Opened::RangeNotSatisfiable);
+                    }
+                    status if !status.is_success() => {
+                        let body = res.text().await.unwrap_or_default();
+                        bail!("S3 GET {key} failed ({status}): {body}");
+                    }
+                    _ => {}
+                }
+                // A server that ignores `Range` answers 200 with the whole object.
+                let part = if res.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+                    let part = res
+                        .headers()
+                        .get(reqwest::header::CONTENT_RANGE)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(parse_content_range);
+                    Some(part.with_context(|| format!("S3 GET {key}: invalid Content-Range"))?)
+                } else {
+                    None
+                };
+                let len = match &part {
+                    Some((range, _)) => range.end - range.start,
+                    None => res
+                        .content_length()
+                        .or(size)
+                        .with_context(|| format!("S3 GET {key}: no Content-Length"))?,
+                };
+                let body = Body::new(reqwest::Body::from(res));
+                Ok(Opened::Found(ObjectStream::new(None, body, len, part)))
+            }
+        }
+    }
+
     /// Delete an object. Deleting a missing key is not an error.
     pub async fn delete(&self, key: &str) -> anyhow::Result<()> {
         validate_key(key)?;
@@ -203,12 +380,12 @@ impl Storage {
                     Err(e) => Err(e.into()),
                 }
             }
-            Backend::S3 { cfg, http } => {
+            Backend::S3 { cfg, http, .. } => {
                 let full_key = prefixed_key(&cfg.prefix, key);
-                let (url, headers) =
-                    sign_s3_request(cfg, &Method::DELETE, &full_key, &[], &[], None)?;
+                let (url, headers) = sign_s3_request(cfg, &Method::DELETE, &full_key, &[])?;
                 let res = http
                     .delete(&url)
+                    .timeout(S3_TIMEOUT)
                     .headers(headers)
                     .send()
                     .await
@@ -228,12 +405,12 @@ impl Storage {
         validate_key(key)?;
         match &self.backend {
             Backend::Local(root) => Ok(tokio::fs::try_exists(root.join(key)).await?),
-            Backend::S3 { cfg, http } => {
+            Backend::S3 { cfg, http, .. } => {
                 let full_key = prefixed_key(&cfg.prefix, key);
-                let (url, headers) =
-                    sign_s3_request(cfg, &Method::HEAD, &full_key, &[], &[], None)?;
+                let (url, headers) = sign_s3_request(cfg, &Method::HEAD, &full_key, &[])?;
                 let res = http
                     .head(&url)
+                    .timeout(S3_TIMEOUT)
                     .headers(headers)
                     .send()
                     .await
@@ -263,7 +440,7 @@ impl Storage {
                 let prefix = prefix.to_string();
                 tokio::task::spawn_blocking(move || list_local(&root, &prefix)).await?
             }
-            Backend::S3 { cfg, http } => {
+            Backend::S3 { cfg, http, .. } => {
                 let full_prefix = prefixed_key(&cfg.prefix, prefix);
                 let mut items = Vec::new();
                 let mut next_page: Option<String> = None;
@@ -276,9 +453,10 @@ impl Storage {
                     if let Some(token) = &next_page {
                         query.push(("continuation-token", token.clone()));
                     }
-                    let (url, headers) = sign_s3_request(cfg, &Method::GET, "", &query, &[], None)?;
+                    let (url, headers) = sign_s3_request(cfg, &Method::GET, "", &query)?;
                     let res = http
                         .get(&url)
+                        .timeout(S3_TIMEOUT)
                         .headers(headers)
                         .send()
                         .await
@@ -327,6 +505,134 @@ impl Storage {
             }
         }
     }
+}
+
+impl ObjectStream {
+    fn new(first: Option<Bytes>, rest: Body, len: u64, part: Option<(Range<u64>, u64)>) -> Self {
+        let body = Body::from_stream(ExactLen {
+            first,
+            rest: rest.into_data_stream(),
+            left: len,
+        });
+        Self { body, len, part }
+    }
+}
+
+/// Yields `first`, then `rest`, and fails unless that is exactly `left` bytes:
+/// a cut connection or file must never look like a complete download.
+struct ExactLen {
+    first: Option<Bytes>,
+    rest: BodyDataStream,
+    left: u64,
+}
+
+impl Stream for ExactLen {
+    type Item = Result<Bytes, axum::BoxError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
+        let next = match self.first.take() {
+            Some(bytes) => Some(Ok(bytes)),
+            None => ready!(Pin::new(&mut self.rest).poll_next(cx)),
+        };
+        Poll::Ready(match next {
+            Some(Ok(bytes)) => match self.left.checked_sub(bytes.len() as u64) {
+                Some(left) => {
+                    self.left = left;
+                    Some(Ok(bytes))
+                }
+                None => Some(Err("stored object is longer than announced".into())),
+            },
+            Some(Err(e)) => Some(Err(e.into())),
+            None => match self.left {
+                0 => None,
+                left => Some(Err(format!("stored object ended {left} bytes early").into())),
+            },
+        })
+    }
+}
+
+/// Reads the next `left` bytes of a file, one chunk at a time and only when
+/// asked for. (`tokio::fs::File` would copy every chunk once more.)
+struct FileChunks {
+    file: Arc<std::fs::File>,
+    left: u64,
+    reading: Option<JoinHandle<std::io::Result<Bytes>>>,
+}
+
+impl Stream for FileChunks {
+    type Item = std::io::Result<Bytes>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
+        if self.left == 0 {
+            return Poll::Ready(None);
+        }
+        let (file, len) = (self.file.clone(), self.left.min(CHUNK));
+        let reading = self
+            .reading
+            .get_or_insert_with(|| tokio::task::spawn_blocking(move || read_up_to(&file, len)));
+        let read = ready!(Pin::new(reading).poll(cx));
+        self.reading = None;
+        Poll::Ready(match read.unwrap_or_else(|e| Err(e.into())) {
+            // The file got shorter. `ExactLen` turns that into an error.
+            Ok(bytes) if bytes.is_empty() => None,
+            Ok(bytes) => {
+                self.left -= bytes.len() as u64;
+                Some(Ok(bytes))
+            }
+            Err(e) => Some(Err(e)),
+        })
+    }
+}
+
+fn read_up_to(file: &std::fs::File, len: u64) -> std::io::Result<Bytes> {
+    let mut buf = Vec::with_capacity(len as usize);
+    file.take(len).read_to_end(&mut buf)?;
+    Ok(buf.into())
+}
+
+/// Open a local file and read its first chunk, in one go on a blocking thread:
+/// a small file costs no more than reading it whole.
+fn open_local(path: &Path, range: Option<ByteRange>) -> std::io::Result<Opened> {
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Opened::NotFound),
+        Err(e) => return Err(e),
+    };
+    let total = file.metadata()?.len();
+    let part = match range.map(|r| r.resolve(total)) {
+        Some(None) => return Ok(Opened::RangeNotSatisfiable),
+        Some(Some(range)) => Some((range, total)),
+        None => None,
+    };
+    let (start, len) = match &part {
+        Some((range, _)) => (range.start, range.end - range.start),
+        None => (0, total),
+    };
+    if start > 0 {
+        file.seek(SeekFrom::Start(start))?;
+    }
+    let first = read_up_to(&file, if len <= SMALL_FILE { len } else { CHUNK })?;
+    let rest = Body::from_stream(FileChunks {
+        left: len - first.len() as u64,
+        file: Arc::new(file),
+        reading: None,
+    });
+    let first = (!first.is_empty()).then_some(first);
+    Ok(Opened::Found(ObjectStream::new(first, rest, len, part)))
+}
+
+/// `bytes 0-9/100` as `(0..10, 100)`.
+fn parse_content_range(value: &str) -> Option<(Range<u64>, u64)> {
+    let (range, total) = value.strip_prefix("bytes ")?.split_once('/')?;
+    let (first, last) = range.split_once('-')?;
+    let (first, last, total): (u64, u64, u64) =
+        (first.parse().ok()?, last.parse().ok()?, total.parse().ok()?);
+    (first <= last && last < total).then(|| (first..last + 1, total))
+}
+
+/// Time limit for an upload of `size` bytes to S3, the answer included.
+fn upload_timeout(size: usize) -> Duration {
+    S3_TIMEOUT + Duration::from_secs(size as u64 / MIN_UPLOAD_SPEED)
 }
 
 pub(crate) fn s3_from_env(prefix: &str) -> Option<S3Config> {
@@ -421,24 +727,23 @@ fn list_local(root: &Path, prefix: &str) -> anyhow::Result<Vec<ObjectMeta>> {
 
 // --- AWS Signature Version 4 -------------------------------------------------
 
+/// Sign a request without a body.
 fn sign_s3_request(
     cfg: &S3Config,
     method: &Method,
     key: &str,
     query: &[(&str, String)],
-    body: &[u8],
-    content_type: Option<&str>,
 ) -> anyhow::Result<(String, reqwest::header::HeaderMap)> {
-    sign_s3_request_at(cfg, method, key, query, body, content_type, Utc::now())
+    sign_s3_request_at(cfg, method, key, query, &hex_sha256(b""), Utc::now())
 }
 
+/// `payload_hash` is the body's SHA-256 in hex.
 fn sign_s3_request_at(
     cfg: &S3Config,
     method: &Method,
     key: &str,
     query: &[(&str, String)],
-    body: &[u8],
-    content_type: Option<&str>,
+    payload_hash: &str,
     now: DateTime<Utc>,
 ) -> anyhow::Result<(String, reqwest::header::HeaderMap)> {
     let endpoint = cfg.endpoint.trim_end_matches('/');
@@ -453,7 +758,6 @@ fn sign_s3_request_at(
 
     let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
     let date_stamp = now.format("%Y%m%d").to_string();
-    let payload_hash = hex_sha256(body);
 
     let canonical_headers =
         format!("host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n");
@@ -480,9 +784,6 @@ fn sign_s3_request_at(
     headers.insert("x-amz-date", amz_date.parse()?);
     headers.insert("x-amz-content-sha256", payload_hash.parse()?);
     headers.insert(reqwest::header::AUTHORIZATION, auth.parse()?);
-    if let Some(ct) = content_type {
-        headers.insert(reqwest::header::CONTENT_TYPE, ct.parse()?);
-    }
     Ok((url, headers))
 }
 
@@ -534,6 +835,17 @@ fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
     let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts any key size");
     mac.update(data);
     mac.finalize().into_bytes().to_vec()
+}
+
+/// The SHA-256 of an upload in hex. A big one takes long (4 ms per MB on ARM)
+/// and would hold a runtime thread, and every request waiting for it. Not
+/// `cpu::spawn`: there, uploads would wait for the app's long-running work.
+async fn payload_hash(body: &Bytes) -> anyhow::Result<String> {
+    if body.len() < BIG_UPLOAD {
+        return Ok(hex_sha256(body));
+    }
+    let body = body.clone(); // a reference, not the data
+    Ok(tokio::task::spawn_blocking(move || hex_sha256(&body)).await?)
 }
 
 fn hex_sha256(data: &[u8]) -> String {
@@ -668,6 +980,76 @@ mod tests {
     }
 
     #[test]
+    fn byte_ranges_resolve_against_the_size() {
+        use ByteRange::*;
+        assert_eq!(From(0).resolve(10), Some(0..10));
+        assert_eq!(From(9).resolve(10), Some(9..10));
+        assert_eq!(From(10).resolve(10), None);
+        assert_eq!(Between(2, 4).resolve(10), Some(2..5));
+        assert_eq!(Between(2, u64::MAX).resolve(10), Some(2..10));
+        assert_eq!(Between(10, 12).resolve(10), None);
+        assert_eq!(Last(3).resolve(10), Some(7..10));
+        assert_eq!(Last(99).resolve(10), Some(0..10));
+        assert_eq!(Last(0).resolve(10), None);
+        assert_eq!(From(0).resolve(0), None);
+
+        assert_eq!(parse_content_range("bytes 0-9/100"), Some((0..10, 100)));
+        for bad in [
+            "bytes */100",
+            "bytes 0-9/*",
+            "bytes 9-0/100",
+            "bytes 0-100/100",
+            "0-9/100",
+        ] {
+            assert_eq!(parse_content_range(bad), None, "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_cut_short_while_streaming_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("northstack-cut-{}", uuid::Uuid::new_v4()));
+        let storage = Storage::local(&dir);
+        storage
+            .put("a", &vec![1; 2 * SMALL_FILE as usize], "video/mp4")
+            .await
+            .unwrap();
+        let size = 2 * SMALL_FILE;
+        let Opened::Found(obj) = storage.open("a", Some(size), None).await.unwrap() else {
+            panic!("not found");
+        };
+        let file = std::fs::File::options().write(true).open(dir.join("a"));
+        file.unwrap().set_len(2 * CHUNK).unwrap();
+        assert!(axum::body::to_bytes(obj.body, usize::MAX).await.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A big upload is hashed on a blocking thread (the only one is busy here,
+    /// so it has to wait while the runtime goes on), a small one in place.
+    #[test]
+    fn big_uploads_are_hashed_off_the_runtime_threads() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (release, busy) = std::sync::mpsc::channel::<()>();
+            let blocker = tokio::task::spawn_blocking(move || busy.recv());
+            let mut cx = TaskContext::from_waker(std::task::Waker::noop());
+
+            let small = Bytes::from(vec![7; BIG_UPLOAD - 1]);
+            let hash = std::pin::pin!(payload_hash(&small)).poll(&mut cx);
+            assert!(matches!(hash, Poll::Ready(Ok(h)) if h == hex_sha256(&small)));
+
+            let big = Bytes::from(vec![7; BIG_UPLOAD]);
+            let mut hash = std::pin::pin!(payload_hash(&big));
+            assert!(hash.as_mut().poll(&mut cx).is_pending());
+            release.send(()).unwrap();
+            assert_eq!(hash.await.unwrap(), hex_sha256(&big));
+            blocker.await.unwrap().unwrap();
+        });
+    }
+
+    #[test]
     fn sigv4_produces_deterministic_signature() {
         let cfg = S3Config {
             endpoint: "https://s3.us-east-1.amazonaws.com".into(),
@@ -683,8 +1065,7 @@ mod tests {
             &Method::GET,
             "dir/hello world.txt",
             &[],
-            &[],
-            None,
+            &hex_sha256(b""),
             ts,
         )
         .unwrap();

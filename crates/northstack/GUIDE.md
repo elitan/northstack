@@ -255,6 +255,9 @@ CREATE TABLE projects ( -- A project owned by a team.
     status     TEXT      NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
     created_at TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f+00:00'))
 );
+
+-- projects.list: newest first; id breaks ties.
+CREATE INDEX projects_list ON projects (created_at DESC, id DESC);
 ```
 
 `just check` now generates `pub struct Project` and `pub enum ProjectStatus`
@@ -327,7 +330,8 @@ pub async fn insert<'e>(
 pub async fn list(db: &SqlitePool) -> sqlx::Result<Vec<Project>> {
     sqlx::query_as!(
         Project,
-        "SELECT id, name, status, created_at FROM projects ORDER BY created_at DESC"
+        "SELECT id, name, status, created_at
+         FROM projects ORDER BY created_at DESC, id DESC"
     )
     .fetch_all(db)
     .await
@@ -526,7 +530,10 @@ App::new()
     .auth(Auth::new().organizations().oauth_from_env()) // + orgs, roles, active org on session
 ```
 
-- Passwords are hashed with Argon2id on the CPU pool. Sessions are stored in
+- Passwords are hashed with Argon2id on their own threads, not on the CPU pool,
+  so long `cpu::spawn` work doesn't hold up logins. There are as many as
+  `CPU_THREADS`, but at most 4: each hash in progress takes about 19 MB of
+  memory. Sessions are stored in
   `northstack_sessions` (SHA-256 hash only), sent as `HttpOnly; SameSite=Lax`
   cookies (`Secure` outside localhost), and protected by an `Origin` check on
   `POST /rpc/*`.
@@ -559,12 +566,39 @@ pub async fn delete(ctx: Ctx<AppState>, input: ProjectId) -> RpcResult<()> {
 }
 ```
 
-- Tenant-scoped tables add `org_id UUID NOT NULL REFERENCES northstack_orgs(id) ON DELETE CASCADE`.
-  For user-owned data without orgs, reference `northstack_users(id)` and use
-  `ctx.require_user()?`.
+- Tenant-scoped tables add `org_id UUID NOT NULL REFERENCES northstack_orgs(id) ON DELETE CASCADE`
+  and an index that starts with `org_id`, followed by the `ORDER BY` columns of
+  the list:
+
+```sql
+CREATE INDEX projects_list ON projects (org_id, created_at DESC, id DESC);
+-- SELECT ... FROM projects WHERE org_id = $1 ORDER BY created_at DESC, id DESC
+```
+
+  Without `org_id` first, a list reads other organizations' rows too, and
+  deleting an organization reads the whole table. For user-owned data without
+  orgs, reference `northstack_users(id)`, start the index with `user_id` and
+  use `ctx.require_user()?`.
 - On the frontend, if a `/login` page exists (`app/login/page.tsx`), any query
   returning `UNAUTHORIZED` redirects to `/login?next=<current>`. Protect a
   section with a nested `layout.tsx` that checks `api.auth.me.useQuery(null)`.
+- When the user or active organization changes (login, signup, logout, password
+  reset, creating, switching, joining or leaving an organization), the frontend
+  forgets everything it had loaded before `onSuccess` runs. The page on screen
+  shows `loading.tsx` and loads again, also in the browser's other tabs. **With
+  your own login instead of the built-in one,** do the same with
+  `sessionChanged()` from `"northstack"`, after every login, logout or switch and
+  before you navigate:
+
+```tsx
+const login = api.account.login.useMutation({
+  onSuccess: () => {
+    sessionChanged();
+    navigate(searchParams.next ?? "/");
+  },
+});
+```
+
 - In integration tests, `testing::Client` keeps a cookie jar automatically, so
   calling `client.call("auth.signup", ...)` authenticates subsequent requests.
 
@@ -589,6 +623,8 @@ tx.commit().await?;
 - When neither is set (local dev and tests), emails are captured in
   `northstack_emails`: view them in `/_admin` (Mailbox tab) or read them in
   tests with `northstack::mail::sent(&pool).await?`.
+- When sending fails, it is tried 10 times over about 85 minutes. After that
+  the job is dead in `/_admin`, where you can retry it.
 
 ### Files
 
@@ -602,7 +638,9 @@ App::new().files(Files::from_env()) // local disk in dev, S3/R2 when S3_BUCKET i
 ```
 
 - **Database:** reference uploaded files with a normal foreign key column:
-  `avatar_file_id UUID REFERENCES northstack_files(id) ON DELETE SET NULL`.
+  `avatar_file_id UUID REFERENCES northstack_files(id) ON DELETE SET NULL`, and
+  index it: `CREATE INDEX profiles_avatar_file_id ON profiles (avatar_file_id)`.
+  Without the index, each deleted file reads the whole table.
 - **Frontend:** use the helpers exported from `"northstack"`:
 
 ```tsx
@@ -628,6 +666,15 @@ await api.profile.setAvatar.call({ fileId: uploaded.id });
   `Cache-Control`; scriptable types (`text/html`, `image/svg+xml`, JavaScript,
   XML) are always forced to `Content-Disposition: attachment`. Default size
   limit is 25 MiB (`Files::max_bytes`).
+- **Slow uploads:** `REQUEST_TIMEOUT_SECS` doesn't apply to `POST /files`. An
+  upload ends with a 408 when no data arrives for 30 s, or when it takes longer
+  than 30 s plus a second per 50 KB (0.4 Mbit/s): 25 MB may take about
+  9 minutes. The size is the `Content-Length`, or `max_bytes` without one.
+  Storing the file in S3 afterwards may take 60 s plus a second per 250 KB. A
+  proxy in front of the app has its own limits.
+- **Downloads:** streamed from disk or S3, so large files need no extra memory,
+  and `REQUEST_TIMEOUT_SECS` only covers the time until the download starts.
+  `Range` requests work (video seeking, resuming), and text formats are gzipped.
 - **Server-side & low-level storage:** `northstack::files::{put, meta, get, delete}`
   operate on `northstack_files` from Rust (e.g. saving a generated export in a
   background job). Underneath, `northstack::Storage::from_env()` stores blobs on
@@ -669,11 +716,17 @@ if let Some(rt) = ctx.realtime() {
   otherwise) and automatically scopes delivery to the session's user and active
   org. Call `Realtime::new().allow_anonymous()` if logged-out visitors should
   also receive global (`invalidate` / `publish`) events.
+- **Many changes:** invalidate after every write; browsers keep up. Per query, a
+  change refetches at once, changes that arrive close together share a refetch
+  (at most one starts every 250 ms), and none is cancelled for a newer change,
+  so the page keeps updating and ends with the final data.
 - **Reliability:** `GET /events` disables gzip compression and proxy buffering
   (`X-Accel-Buffering: no`), sends periodic SSE keepalives (`Realtime::keepalive`,
   default 15 s), closes open streams cleanly on SIGTERM/SIGINT, and automatically
   refetches queries on reconnect or if a slow client lags behind the buffer
-  (`resync`). Switching orgs or logging in/out automatically reconnects the
+  (`resync`). If `/events` answers with an error, such as a proxy's `502` during a
+  deploy, pages keep trying, less and less often (not after a `401` or `403`).
+  Switching orgs or logging in/out automatically reconnects the
   stream so the server re-reads the updated session cookie.
 
 ### Ops / admin dashboard (`/_admin`)
@@ -800,7 +853,9 @@ For endpoints that aren't RPC (webhooks, file downloads), add a plain axum
 router in `server/src/lib.rs`: `.routes(axum::Router::new().route("/webhooks/x", post(handler)))`.
 Built-in routes: `POST /rpc/{name}`, `GET /healthz` (liveness), `GET /readyz`
 (database reachable). Everything else serves the embedded frontend, with
-`index.html` as the fallback for client-side routes.
+`index.html` as the fallback for client-side routes. Files are gzipped once,
+when first requested, and files under `assets/` are cached by the browser for a
+year; the rest are revalidated with an `ETag`.
 
 ## Frontend reference
 
@@ -819,7 +874,7 @@ A client-rendered React app. Everything comes from one import:
 | `web/app/layout.tsx` | Wraps every page below its folder; layouts nest |
 | `web/app/not-found.tsx` | Unknown URLs, `notFound()`, and `NOT_FOUND` errors from the API |
 | `web/app/error.tsx` | Any other error while a page renders (gets `{ error, retry }`) |
-| `web/app/loading.tsx` | Shown while a page's data loads |
+| `web/app/loading.tsx` | Shown while a page loads; when navigating, only if that takes over 100 ms |
 
 A page is a default export that gets `{ params, searchParams }`. Other files in
 `web/app/` (components, helpers) are ordinary modules. Set the browser title
@@ -846,12 +901,24 @@ export default function NotePage({ params }: PageProps<{ id: string }>) {
 |---|---|
 | `api.ns.query.useQuery(input)` | Loads data; the page shows `loading.tsx` until it's there, then gets it (never undefined). Errors go to `error.tsx`, `NOT_FOUND` to `not-found.tsx`. |
 | `api.ns.query.useQuery(input, { refetchInterval })` | The same, polling (ms, or a function of the data; `false` stops) |
+| `useQueries(api.a.b.query(input), api.c.d.query(input))` | Loads several at once and returns their data in order; `.query()` takes the same arguments as `.useQuery()` |
 | `api.ns.mutation.useMutation({ onSuccess })` | Writes: `.mutate(input)`, `.isPending`, `.error`, `.data`. After success, `onSuccess` runs, then **every query refetches**, so nothing needs listing. |
 | `api.ns.proc.call(input)` | Plain async call, outside React (mutations also refetch) |
 | `refresh()` | Refetch everything (e.g. after a change the page didn't make) |
 | `useRealtime({ enabled })` | Keeps the shared `GET /events` SSE stream open (live query invalidation) and returns `"idle" \| "connecting" \| "open" \| "reconnecting"` |
 | `useRealtime<T>(name, handler)` | Subscribes to a named server event from `Realtime::publish*` (pass `"*"` for all events) while keeping the SSE stream open |
 | `isRpcError(error, "CONFLICT")` | Check an error's code |
+
+Several independent queries in one component go in one `useQueries`: separate
+`useQuery` calls load one after another, a round trip each. Use a second
+`useQuery` only when its input needs the first one's data.
+
+```tsx
+const [project, tasks] = useQueries(
+  api.projects.get.query({ id: params.id }),
+  api.tasks.list.query({ projectId: params.id }, { refetchInterval: 5000 }),
+);
+```
 
 To leave a page after a mutation (e.g. after a delete), navigate in
 `useMutation({ onSuccess })`: it runs before the refetch, so the deleted item
@@ -860,7 +927,10 @@ isn't fetched again.
 **Navigation:** plain `<a href="/notes/1">` links navigate without a full page
 load. In code: `navigate("/notes/1")`, or `navigate("?q=milk", { replace: true })`
 to change only the search. Hooks: `usePathname()`, `useSearchParams()`,
-`useParams()`. `notFound()` shows the not-found page.
+`useParams()`. `notFound()` shows the not-found page. The URL changes at once;
+the old page stays on screen until the new one has its code and data, for at
+most 100 ms, then `loading.tsx` takes over. (After `navigate` in a mutation's
+`onSuccess` it takes over at once if the new page has to load.)
 
 **State in the URL.** Filters, search, tabs and pagination go in search params
 (`searchParams` prop, `navigate("?...")`), so they survive reloads and can be
@@ -963,13 +1033,25 @@ CREATE TABLE people ( -- Someone with an account. @name(Person)
   the column (`Uuid` for a `UUID` column, not its string).
 - Enums sort as text. To sort by meaning, use `ORDER BY CASE status WHEN 'high'
   THEN 2 ... END`.
-- **Every list needs an index that matches its `ORDER BY`**, or SQLite copies
-  and sorts the whole table on each request (with 1,000 rows, a 200-row list
-  went from 0.6 ms to 0.04 ms with the index). An index can hold the same
+- **Every list needs an index: first the columns it filters by with `=`, then
+  its `ORDER BY` columns**, in the same order and direction. For
+  `WHERE org_id = $1 ORDER BY created_at DESC, id DESC` that is
+  `(org_id, created_at DESC, id DESC)`. Without an index SQLite copies and
+  sorts the whole table on each request (with 1,000 rows, a 200-row list went
+  from 0.6 ms to 0.04 ms). With only the `ORDER BY` columns it walks through
+  every organization's rows to find the few it needs, which is slowest for the
+  smallest organizations. An index can hold the same
   expression: `CREATE INDEX notes_list ON notes ((CASE priority WHEN 'high'
   THEN 2 ... END) DESC, created_at DESC, id DESC)` (example:
   `server/migrations/20261108000001_notes.sql`). Check with `EXPLAIN QUERY
-  PLAN`: "USE TEMP B-TREE FOR ORDER BY" means a sort.
+  PLAN`: "USE TEMP B-TREE FOR ORDER BY" means a sort, and a filtered list should
+  say `SEARCH`, not `SCAN`.
+- **Index every foreign key column** (an index that starts with it is enough).
+  Deleting a row looks for the rows that reference it, and without an index
+  that reads the whole table while all other writes wait. `just check` warns
+  about foreign keys with an `ON DELETE` action, or to a `northstack_` table,
+  that have no index, and prints the one to add. It doesn't warn about other
+  references, because small lookup tables don't need one.
 - End an `ORDER BY` on a unique column (`created_at DESC, id DESC`). Rows
   written in the same millisecond have equal times, and without a tiebreaker
   their order is arbitrary.
@@ -1045,9 +1127,11 @@ CREATE TABLE people ( -- Someone with an account. @name(Person)
   builds the frontend into the binary, starts it on :3100 with its own database
   (`target/e2e/app.db`, reset each run) and runs them in headless Chromium; CI runs
   it too. Keep them few: one test per important user flow, using labels and
-  roles (`page.getByLabel("Title")`), not CSS classes. `app.spec.ts` checks any
-  app (loads without console errors, unknown URLs 404); `notes.spec.ts` walks
-  through the example. `just e2e notes` runs only matching files.
+  roles (`page.getByLabel("Title")`), not CSS classes. After a navigation, wait
+  for something only the new page shows, not just for the URL: the URL changes
+  first. `app.spec.ts` checks any app (loads without console errors, unknown
+  URLs 404); `notes.spec.ts` walks through the example. `just e2e notes` runs
+  only matching files.
 
 ## Running in production
 
@@ -1083,10 +1167,28 @@ Configuration (environment):
 | `DB_MAX_CONNECTIONS` | `8` | Pool size (readers run in parallel; writers take turns) |
 | `WORKER_CONCURRENCY` | `8` | Concurrent jobs per process |
 | `MIGRATE_ON_START` | `true` | |
-| `REQUEST_TIMEOUT_SECS` | `30` | |
-| `CPU_THREADS` | cores − 1 | Size of the CPU pool |
+| `REQUEST_TIMEOUT_SECS` | `30` | How long a request may take until its response starts; then it ends with a 408. Doesn't apply to file uploads (`POST /files`, see "Files") or to a backup started in `/_admin` |
+| `SHUTDOWN_TIMEOUT_SECS` | `5` | How long requests in flight may take to finish after SIGTERM (see "Stopping") |
+| `CPU_THREADS` | cores − 1 | Size of the `cpu::spawn` pool. Password hashing doesn't use that pool; it has as many threads of its own, at most 4 |
 | `LOG_FORMAT` | `json` | `pretty` for development |
 | `RUST_LOG` | `info` | |
+
+**Stopping.** On SIGTERM or SIGINT the app stops accepting connections and
+jobs, closes idle connections and `/events` streams, and exits as soon as the
+work in progress is done, usually within 0.1 s. That work has a deadline, so a
+slow or stuck client can't hold up a deploy:
+
+- Requests: `SHUTDOWN_TIMEOUT_SECS` (5 s). After that the app exits without
+  them, and a transaction they have open is rolled back.
+- Running jobs: 30 s, at the same time. A job that is cut off runs again once
+  its lease expires (its `TIMEOUT` plus 30 s after it started).
+- Closing the database: 3 s, after both.
+
+Docker kills the process 10 s after SIGTERM, which the defaults for requests
+fit into. If requests or jobs that take longer must finish, raise
+`SHUTDOWN_TIMEOUT_SECS` (for requests) and give the container more time:
+`docker run --stop-timeout 40`, `stop_grace_period: 40s` in Compose, or your
+platform's setting.
 
 **Scaling.** One app = one process on one machine, with all state (including
 the job queue) in its database file. Scale up (more CPU, faster disk), not out:
@@ -1102,6 +1204,23 @@ back to `S3_*` or local `BACKUP_DIR`), and prunes old snapshots (`BACKUP_KEEP`,
 default 14). Run on demand with `app backup` or `/_admin`, and restore with
 `app restore --latest`. For continuous sub-second replication, you can also run
 [Litestream](https://litestream.io).
+
+Limits that matter with a large database or a slow connection to S3:
+
+- A scheduled backup may take 5 minutes, snapshot and upload together. That is
+  enough for a database of about 2.5 GB at 100 Mbit/s. After three failed
+  attempts the job is dead in `/_admin`. `app backup` and `/_admin` don't have
+  this limit, so for a larger database run `app backup` from the host's cron.
+- An upload to S3 may take 60 s plus a second per 250 KB (2 Mbit/s). S3 takes
+  at most 5 GB in one upload, so that is the largest backup.
+- A restore takes as long as it needs, and fails when S3 sends nothing for
+  60 s. The database is only replaced once the whole backup has arrived, so
+  there must be room for both next to each other.
+- One backup of a database runs at a time in a process. A scheduled one waits
+  for the one you started in `/_admin` (within its 5 minutes); starting a second
+  one there answers "a backup is already running". You can close the page
+  meanwhile: the result appears under Backups. If the app stops during a
+  backup, that backup is lost and not recorded.
 
 **Measured** against an equivalent Next.js 16 + Kysely + Postgres 16 app, each
 container limited to 1 CPU and 512 MB: about 6 MB of memory at rest and 12 MB
