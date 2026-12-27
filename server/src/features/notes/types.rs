@@ -78,6 +78,8 @@ pub struct NoteStats {
     pub total: i64,
     pub done: i64,
     pub words: i64,
+    /// Notes whose words the background job hasn't counted yet.
+    pub uncounted: i64,
     /// The most recent daily digest, if any.
     pub last_digest_day: Option<NaiveDate>,
 }

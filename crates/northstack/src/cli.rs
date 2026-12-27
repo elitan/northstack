@@ -460,7 +460,13 @@ async fn gen_db(
 /// Files in the northstack repository that belong to the framework, not to
 /// apps. Everything else tracked in the repository is the app template.
 fn is_framework_file(path: &str) -> bool {
-    const DIRS: &[&str] = &["crates/", "bench/", "scripts/", "docs/"];
+    const DIRS: &[&str] = &[
+        "crates/",
+        "bench/",
+        "scripts/",
+        "docs/",
+        "web/e2e/use-queries/",
+    ];
     const FILES: &[&str] = &[
         "Cargo.toml",
         "README.md",
@@ -470,6 +476,7 @@ fn is_framework_file(path: &str) -> bool {
         ".github/workflows/release.yml",
         "web/e2e/realtime-reconnect.spec.ts",
         "web/e2e/realtime.spec.ts",
+        "web/e2e/use-queries.spec.ts",
         "web/e2e/session.spec.ts",
     ];
     DIRS.iter().any(|d| path.starts_with(d)) || FILES.contains(&path)
@@ -1064,6 +1071,8 @@ lto = "thin"
             ".github/workflows/release.yml",
             "web/e2e/realtime-reconnect.spec.ts",
             "web/e2e/realtime.spec.ts",
+            "web/e2e/use-queries.spec.ts",
+            "web/e2e/use-queries/app/page.tsx",
             "web/e2e/session.spec.ts",
         ] {
             assert!(is_framework_file(f), "{f}");
