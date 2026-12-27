@@ -270,15 +270,17 @@ version's section (`python3 scripts/release.py`).
      quiet time.
 
 - Logins, signups and password changes no longer wait for the app's CPU work.
-  Passwords were hashed on the same threads as `northstack::cpu::spawn`, so on a
-  small server a report that took 10 s made every login take 10 s, and a few of
-  them made logins time out. Password hashing no longer uses that pool: it has
-  its own threads (cores − 1, at most 4). Each hash in progress takes about
-  19 MB of memory, so hashing takes at most about 80 MB. When CPU work and many
-  logins run at the same time, they now share the cores instead of taking turns.
+  Passwords were hashed on the same threads as `northstack::cpu::spawn`, so a
+  report that took 10 s on a server with 2 cores made every login take 10 s, and
+  one task that uses `par_iter` held up logins on any number of cores. Password
+  hashing no longer uses that pool: it has as many threads of its own, but at
+  most 4, because each hash in progress takes about 19 MB of memory. When CPU
+  work and many logins run at the same time, they now share the cores instead of
+  taking turns.
 
   **Upgrade:** nothing to do. `CPU_THREADS` still sets the size of the
-  `cpu::spawn` pool, but no longer how many passwords are hashed at once.
+  `cpu::spawn` pool. With more than 5 cores, a burst of logins takes a bit longer
+  than before, and less memory.
 
 ## 0.4.0
 
