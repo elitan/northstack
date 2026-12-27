@@ -150,6 +150,42 @@ version's section (`python3 scripts/release.py`).
 
   **Upgrade:** nothing to do.
 
+- New: `useQueries` loads several queries at once and returns their data in
+  order, never undefined. Separate `useQuery` calls in one component load one
+  after another, a full round trip each, because the first one suspends the
+  component. With 5 queries and a 50 ms round trip, opening such a page takes
+  about 120 ms instead of 340 ms. Every query in `api` has a new `.query()` for
+  it, with the same arguments as `.useQuery()`. Errors, `NOT_FOUND`, the
+  redirect to `/login`, polling and refetching work as with `useQuery`, except
+  that an error shows once all of them have answered.
+
+  **Upgrade:** nothing to do: existing pages keep working unchanged. Optional,
+  for faster pages:
+
+  1. List the files with several queries:
+     `grep -rc "useQuery(" web/app web/components --include="*.tsx" | grep -v ":[01]$"`
+  2. In each, look for one component (or hook) that calls `useQuery` two or
+     more times. One call in each of several components is fine: those already
+     load at the same time.
+  3. Take the calls whose input and options don't use another query's result,
+     and replace them with one call. Keep the order and the arguments:
+
+     ```tsx
+     // before
+     const { projects } = api.projects.list.useQuery({ q });
+     const stats = api.projects.stats.useQuery(null, { refetchInterval: 5000 });
+
+     // after, with `useQueries` imported from "northstack"
+     const [{ projects }, stats] = useQueries(
+       api.projects.list.query({ q }),
+       api.projects.stats.query(null, { refetchInterval: 5000 }),
+     );
+     ```
+
+  4. Leave a query whose input needs another one's data as a `useQuery` after
+     it. Also leave queries after a check that must stop them, such as
+     `if (!me) notFound()`: in `useQueries` they are sent anyway.
+
 ## 0.4.0
 
 - Built-in realtime server push via Server-Sent Events (`App::realtime(Realtime::new())`):

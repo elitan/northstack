@@ -1,4 +1,4 @@
-import { QueryClient, useMutation as useTanstackMutation, useSuspenseQuery } from "@tanstack/react-query";
+import { QueryClient, useMutation as useTanstackMutation, useSuspenseQueries, useSuspenseQuery } from "@tanstack/react-query";
 import { call, type Input, type MutationName, type Output, type QueryName, RpcClientError } from "./client";
 
 /** One cache for the whole app. */
@@ -46,6 +46,13 @@ type QueryOptions<K extends QueryName> = {
   refetchInterval?: number | false | ((data: Output<K> | undefined) => number | false);
 };
 
+/** One query for `useQueries`, made by `api.x.y.query(input)`. */
+type QueryRequest<T> = {
+  queryKey: unknown[];
+  queryFn: (context: { signal: AbortSignal }) => Promise<T>;
+  refetchInterval: number | false | undefined | ((query: { state: { data: T | undefined } }) => number | false);
+};
+
 /**
  * Helpers for one query procedure, generated into `api`:
  *
@@ -71,9 +78,33 @@ export function query<K extends QueryName>(name: K) {
         refetchInterval: typeof interval === "function" ? (q) => interval(q.state.data) : interval,
       }).data;
     },
+    /** The same query for `useQueries`, which loads several at once. */
+    query: (input: Input<K>, options?: QueryOptions<K>): QueryRequest<Output<K>> => {
+      const interval = options?.refetchInterval;
+      return {
+        queryKey: [...path, input ?? null],
+        queryFn: ({ signal }) => call(name, input, { signal }),
+        refetchInterval: typeof interval === "function" ? (q) => interval(q.state.data) : interval,
+      };
+    },
     /** Call the procedure directly, outside React. */
     call: (input: Input<K>) => call(name, input),
   };
+}
+
+/**
+ * Read several queries at once. Separate `useQuery` calls in one component
+ * load one after another, a round trip each, because the first suspends:
+ *
+ * ```ts
+ * const [note, stats] = useQueries(api.notes.get.query({ id }), api.notes.stats.query(null));
+ * ```
+ *
+ * Suspends until all have loaded, then returns their data in order, never
+ * undefined. Errors, polling and refetching work as with `useQuery`.
+ */
+export function useQueries<T extends unknown[]>(...queries: { [I in keyof T]: QueryRequest<T[I]> }): T {
+  return useSuspenseQueries({ queries }).map((result) => result.data) as T;
 }
 
 /**

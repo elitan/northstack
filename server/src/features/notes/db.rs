@@ -128,6 +128,7 @@ pub async fn stats(db: &SqlitePool) -> sqlx::Result<NoteStats> {
             count(*)                                      AS "total!: i64",
             count(*) FILTER (WHERE done)                  AS "done!: i64",
             COALESCE(sum(word_count), 0)                  AS "words!: i64",
+            count(*) FILTER (WHERE word_count IS NULL)    AS "uncounted!: i64",
             (SELECT max(day) FROM note_digests)           AS "last_digest_day: chrono::NaiveDate"
         FROM notes
         "#
@@ -138,6 +139,7 @@ pub async fn stats(db: &SqlitePool) -> sqlx::Result<NoteStats> {
         total: row.total,
         done: row.done,
         words: row.words,
+        uncounted: row.uncounted,
         last_digest_day: row.last_digest_day,
     })
 }

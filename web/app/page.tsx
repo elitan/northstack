@@ -1,7 +1,7 @@
 // "/": the notes list. Filters live in the URL (?q=milk&status=done), so they
 // survive reloads and can be shared.
 import { useEffect, useState } from "react";
-import { api, navigate, type NotePriority, type PageProps } from "northstack";
+import { api, navigate, useQueries, type NotePriority, type PageProps } from "northstack";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -13,13 +13,14 @@ import { PrioritySelect } from "./components/priority";
 
 export default function NotesPage({ searchParams }: PageProps) {
   const status = searchParams.status;
-  const { notes } = api.notes.list.useQuery(
-    { search: searchParams.q, done: status === undefined ? undefined : status === "done" },
-    // Word counts are filled in by a background job: poll until they arrive.
-    { refetchInterval: (data) => (data?.notes.some((n) => n.wordCount === null) ? 250 : false) },
+  // Both load at once. Word counts are filled in by a background job: poll until they arrive.
+  const [{ notes }, stats] = useQueries(
+    api.notes.list.query(
+      { search: searchParams.q, done: status === undefined ? undefined : status === "done" },
+      { refetchInterval: (data) => (data?.notes.some((n) => n.wordCount === null) ? 250 : false) },
+    ),
+    api.notes.stats.query(null, { refetchInterval: (data) => (data?.uncounted ? 250 : false) }),
   );
-  const counting = notes.some((n) => n.wordCount === null);
-  const stats = api.notes.stats.useQuery(null, { refetchInterval: counting ? 250 : false });
 
   return (
     <div className="space-y-6">
