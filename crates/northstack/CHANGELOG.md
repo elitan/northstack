@@ -10,6 +10,15 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- File uploads on a slow connection no longer fail. `POST /files` (`uploadFile`)
+  ended with a 408 after `REQUEST_TIMEOUT_SECS` (30 s), so a 25 MB file needed
+  about 7 Mbit/s. That variable no longer applies to it. An upload now ends
+  when no data arrives for 30 s, or when it takes longer than 30 s plus a
+  second per 50 KB (0.4 Mbit/s), and the 408 says why.
+
+  **Upgrade:** nothing to do. If a proxy in front of the app limits how long a
+  request may take, that limit still applies to uploads.
+
 - Backing up and restoring no longer fail with a large database or a slow
   connection to S3. `app restore` gave up after 60 s in total, which at
   100 Mbit/s is a backup of about 750 MB; now it only gives up when S3 sends

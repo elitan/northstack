@@ -23,6 +23,7 @@
 
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
+use std::time::Duration;
 
 use axum::Json;
 use axum::body::{Body, Bytes};
@@ -38,6 +39,7 @@ use chrono::{DateTime, Utc};
 use futures_core::Stream;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
+use tower_http::timeout::{TimeoutBody, TimeoutError};
 use ts_rs::TS;
 use uuid::Uuid;
 
@@ -47,6 +49,13 @@ use crate::orgs::{AuthOrg, OrgRole};
 use crate::storage::{ByteRange, Opened, Storage};
 
 const DEFAULT_MAX_BYTES: usize = 25 * 1024 * 1024;
+/// How long an upload may take depends on its size, see [`read_upload`], so it
+/// has no request timeout.
+pub(crate) const UPLOAD: &str = "/files";
+/// How long a client may send nothing during an upload.
+const UPLOAD_SILENCE: Duration = Duration::from_secs(30);
+/// How slow an upload may be on average (0.4 Mbit/s), in bytes per second.
+const MIN_UPLOAD_SPEED: u64 = 50_000;
 const X_CONTENT_TYPE_OPTIONS: HeaderName = HeaderName::from_static("x-content-type-options");
 
 /// Configuration for [`App::files`](crate::App::files).
@@ -223,7 +232,7 @@ pub(crate) fn router(
         trusted_origins,
     };
     axum::Router::new()
-        .route("/files", axum::routing::post(upload_http))
+        .route(UPLOAD, axum::routing::post(upload_http))
         .route(
             "/files/{id}",
             axum::routing::get(download_http).delete(delete_http),
@@ -256,11 +265,9 @@ async fn upload_http(
         return RpcError::forbidden("public file uploads are disabled").into_response();
     }
 
-    let bytes = match axum::body::to_bytes(body, st.config.max_bytes).await {
+    let bytes = match read_upload(&parts.headers, body, st.config.max_bytes).await {
         Ok(b) => b,
-        Err(e) => {
-            return RpcError::bad_request(format!("invalid upload body: {e}")).into_response();
-        }
+        Err(response) => return response,
     };
     if bytes.is_empty() {
         return RpcError::bad_request("uploaded file is empty").into_response();
@@ -291,6 +298,49 @@ async fn upload_http(
         Ok(rec) => (StatusCode::OK, Json(rec)).into_response(),
         Err(e) => RpcError::internal(e).into_response(),
     }
+}
+
+/// Read an upload. It may take 30 s plus the time its size needs at
+/// [`MIN_UPLOAD_SPEED`]: with only the limit on silence, a client that sends a
+/// byte now and then could keep `max_bytes` in memory for good.
+async fn read_upload(headers: &HeaderMap, body: Body, max_bytes: usize) -> Result<Bytes, Response> {
+    let size = headers
+        .get(CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse().ok())
+        .unwrap_or(u64::MAX)
+        .min(max_bytes as u64);
+    let limit = UPLOAD_SILENCE + Duration::from_secs(size / MIN_UPLOAD_SPEED);
+    let body = Body::new(TimeoutBody::new(UPLOAD_SILENCE, body));
+    let too_slow = |message: String| {
+        let error = RpcError::bad_request(message);
+        Err((StatusCode::REQUEST_TIMEOUT, Json(error)).into_response())
+    };
+    match tokio::time::timeout(limit, axum::body::to_bytes(body, max_bytes)).await {
+        Ok(Ok(bytes)) => Ok(bytes),
+        Ok(Err(e)) if is_timeout(&e) => too_slow(format!(
+            "upload stopped: no data arrived for {} seconds",
+            UPLOAD_SILENCE.as_secs()
+        )),
+        Ok(Err(e)) => {
+            Err(RpcError::bad_request(format!("invalid upload body: {e}")).into_response())
+        }
+        Err(_) => too_slow(format!(
+            "upload too slow: not finished after {} seconds",
+            limit.as_secs()
+        )),
+    }
+}
+
+/// Did [`TimeoutBody`] end the upload?
+fn is_timeout(error: &axum::Error) -> bool {
+    let mut source = std::error::Error::source(error);
+    while let Some(error) = source {
+        if error.is::<TimeoutError>() {
+            return true;
+        }
+        source = error.source();
+    }
+    false
 }
 
 #[derive(Deserialize)]
