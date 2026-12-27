@@ -42,6 +42,9 @@
 //! - Tables starting with `_`, `sqlite_` or `northstack_` are skipped. So are
 //!   tables with `@skip` in their comment, and virtual tables (FTS5, ...)
 //!   with their shadow tables.
+//!
+//! It also warns about foreign keys without an index
+//! ([`Schema::unindexed_foreign_keys`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -78,6 +81,15 @@ struct ColumnRow {
 #[derive(Debug, Default)]
 pub struct Schema {
     tables: BTreeMap<String, Table>,
+    unindexed: Vec<ForeignKeyRow>,
+}
+
+/// A foreign key; for one with several columns, its first column.
+#[derive(Debug, sqlx::FromRow)]
+struct ForeignKeyRow {
+    child: String,
+    col: String,
+    parent: String,
 }
 
 #[derive(Debug)]
@@ -112,6 +124,27 @@ impl Schema {
             "SELECT s.name, s.sql FROM sqlite_schema s
              JOIN pragma_table_list l ON l.schema = 'main' AND l.name = s.name AND l.type = 'table'
              WHERE s.type = 'table' AND s.sql IS NOT NULL ORDER BY s.name",
+        )
+        .fetch_all(pool)
+        .await?;
+
+        // A foreign key is covered when an index, unique constraint or primary
+        // key starts with its column. A plain reference to one of the app's own
+        // tables is left out: that is how lookup tables (countries, tax
+        // classes) are used, and their rows are rarely deleted.
+        let unindexed: Vec<ForeignKeyRow> = sqlx::query_as(
+            r#"SELECT DISTINCT s.name AS child, f."from" AS col, f."table" AS parent
+             FROM sqlite_schema s, pragma_foreign_key_list(s.name) f
+             WHERE s.type = 'table' AND f.seq = 0
+               AND (f.on_delete NOT IN ('NO ACTION', 'RESTRICT')
+                    OR lower(f."table") GLOB 'northstack_*')
+               AND NOT EXISTS (
+                   SELECT 1 FROM pragma_index_list(s.name) i, pragma_index_info(i.name) c
+                   WHERE c.seqno = 0 AND lower(c.name) = lower(f."from"))
+               AND NOT EXISTS (
+                   SELECT 1 FROM pragma_table_info(s.name) p
+                   WHERE p.pk = 1 AND lower(p.name) = lower(f."from"))
+             ORDER BY s.name, f."from""#,
         )
         .fetch_all(pool)
         .await?;
@@ -163,7 +196,41 @@ impl Schema {
                 },
             );
         }
+        out.unindexed = unindexed;
+        out.unindexed.retain(|f| out.tables.contains_key(&f.child));
         Ok(out)
+    }
+
+    /// One warning, with the index to add, for each foreign key that no index
+    /// starts with. Without one, SQLite reads the whole table, under the write
+    /// lock, each time a referenced row is deleted.
+    pub fn unindexed_foreign_keys(&self) -> Vec<String> {
+        self.unindexed
+            .iter()
+            .map(|ForeignKeyRow { child, col, parent }| {
+                let has = |name: &str, not_null: bool| {
+                    self.tables[child]
+                        .columns
+                        .iter()
+                        .any(|c| c.name.eq_ignore_ascii_case(name) && (c.not_null || !not_null))
+                };
+                let mut warning = format!(
+                    "{child}.{col} has no index: deleting a row in {parent} reads all of {child}, \
+                     and so can a list filtered by {col}. Add one in a new migration:\n"
+                );
+                // A required parent usually means lists of its rows, by date.
+                if has(col, true) && has("created_at", false) && has("id", false) {
+                    let _ = write!(
+                        warning,
+                        "  CREATE INDEX {child}_{col} ON {child} ({col}, created_at DESC, id DESC);\n  \
+                         (after {col}, use the ORDER BY columns of your list; without a list, only {col})"
+                    );
+                } else {
+                    let _ = write!(warning, "  CREATE INDEX {child}_{col} ON {child} ({col});");
+                }
+                warning
+            })
+            .collect()
     }
 
     /// Render `schema.rs`. Fails with a list of every problem (unsupported

@@ -206,3 +206,136 @@ async fn composite_integer_primary_key_respects_nullability() {
     assert!(src.contains("pub a: Option<i64>,"), "{src}");
     assert!(src.contains("pub b: i64,"), "{src}");
 }
+
+/// Creates `sql` next to the tables of the framework and returns the warnings.
+async fn index_warnings(sql: &'static str) -> Vec<String> {
+    let db = with(sql).await;
+    Schema::load(&db).await.unwrap().unindexed_foreign_keys()
+}
+
+#[tokio::test]
+async fn warns_about_foreign_keys_without_an_index() {
+    let warnings = index_warnings(
+        "CREATE TABLE projects (
+            id UUID PRIMARY KEY NOT NULL,
+            org_id UUID NOT NULL REFERENCES northstack_orgs(id) ON DELETE CASCADE,
+            cover_file_id UUID REFERENCES northstack_files(id),
+            created_at TIMESTAMP NOT NULL
+        );
+        -- Matches the ORDER BY only; it doesn't help to find an org's rows.
+        CREATE INDEX projects_list ON projects (created_at DESC, org_id);
+        CREATE TABLE tasks (
+            id INTEGER PRIMARY KEY,
+            project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE
+        );",
+    )
+    .await;
+    assert_eq!(warnings.len(), 3, "{warnings:#?}");
+    assert!(
+        warnings[0].starts_with("projects.cover_file_id has no index")
+            && warnings[0]
+                .ends_with("CREATE INDEX projects_cover_file_id ON projects (cover_file_id);"),
+        "{}",
+        warnings[0]
+    );
+    assert!(
+        warnings[1].contains(
+            "CREATE INDEX projects_org_id ON projects (org_id, created_at DESC, id DESC);"
+        ),
+        "{}",
+        warnings[1]
+    );
+    assert!(
+        warnings[2].contains("CREATE INDEX tasks_project_id ON tasks (project_id);"),
+        "{}",
+        warnings[2]
+    );
+}
+
+/// The printed `CREATE INDEX` lines are valid and make the warnings go away.
+#[tokio::test]
+async fn the_suggested_indexes_fix_the_warnings() {
+    let db = with(
+        "CREATE TABLE posts (
+            id UUID PRIMARY KEY NOT NULL,
+            user_id UUID NOT NULL REFERENCES northstack_users(id) ON DELETE CASCADE,
+            file_id UUID REFERENCES northstack_files(id) ON DELETE SET NULL,
+            created_at TIMESTAMP NOT NULL
+        );",
+    )
+    .await;
+    let warnings = Schema::load(&db).await.unwrap().unindexed_foreign_keys();
+    assert_eq!(warnings.len(), 2, "{warnings:#?}");
+    for warning in warnings {
+        let sql = warning
+            .lines()
+            .find(|l| l.trim_start().starts_with("CREATE INDEX"))
+            .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string()))
+            .execute(&*db)
+            .await
+            .unwrap();
+    }
+    let warnings = Schema::load(&db).await.unwrap().unindexed_foreign_keys();
+    assert!(warnings.is_empty(), "{warnings:#?}");
+}
+
+#[tokio::test]
+async fn foreign_keys_that_start_an_index_are_fine() {
+    let warnings = index_warnings(
+        "CREATE TABLE docs (
+            id UUID PRIMARY KEY NOT NULL,
+            org_id UUID NOT NULL REFERENCES northstack_orgs(id) ON DELETE CASCADE,
+            owner_id UUID NOT NULL REFERENCES northstack_users(id) ON DELETE CASCADE,
+            slug TEXT NOT NULL,
+            UNIQUE (owner_id, slug)
+        );
+        CREATE INDEX docs_list ON docs (ORG_ID, slug);
+        CREATE TABLE profiles (
+            user_id UUID PRIMARY KEY NOT NULL REFERENCES northstack_users(id) ON DELETE CASCADE
+        );
+        CREATE TABLE stars (
+            user_id UUID NOT NULL REFERENCES northstack_users(id) ON DELETE CASCADE,
+            n INTEGER NOT NULL,
+            PRIMARY KEY (user_id, n)
+        ) WITHOUT ROWID;
+        CREATE TABLE counters (id INTEGER PRIMARY KEY REFERENCES docs(id) ON DELETE CASCADE);",
+    )
+    .await;
+    assert!(warnings.is_empty(), "{warnings:#?}");
+}
+
+/// The second column of a primary key doesn't help to find rows by it.
+#[tokio::test]
+async fn warns_about_the_second_column_of_a_join_table() {
+    let warnings = index_warnings(
+        "CREATE TABLE members (
+            org_id UUID NOT NULL REFERENCES northstack_orgs(id) ON DELETE CASCADE,
+            user_id UUID NOT NULL REFERENCES northstack_users(id) ON DELETE CASCADE,
+            PRIMARY KEY (org_id, user_id)
+        );",
+    )
+    .await;
+    assert_eq!(warnings.len(), 1, "{warnings:#?}");
+    assert!(warnings[0].starts_with("members.user_id "), "{warnings:#?}");
+}
+
+#[tokio::test]
+async fn lookup_framework_and_skipped_tables_get_no_index_warning() {
+    let warnings = index_warnings(
+        "CREATE TABLE countries (code TEXT PRIMARY KEY NOT NULL);
+        CREATE TABLE addresses (
+            id INTEGER PRIMARY KEY,
+            country TEXT NOT NULL REFERENCES countries(code),
+            billing_country TEXT REFERENCES countries(code) ON DELETE RESTRICT
+        );
+        CREATE TABLE northstack_things (
+            org_id UUID REFERENCES northstack_orgs(id) ON DELETE CASCADE
+        );
+        CREATE TABLE audit ( -- @skip
+            org_id UUID REFERENCES northstack_orgs(id) ON DELETE CASCADE
+        );",
+    )
+    .await;
+    assert!(warnings.is_empty(), "{warnings:#?}");
+}
