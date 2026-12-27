@@ -10,6 +10,8 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+## 0.5.0
+
 - Emails survive a longer outage of the mail provider. When sending failed, it
   was tried 5 times over two and a half minutes, and then the email was dead in
   `/_admin` until somebody retried it. Now it is tried 10 times over about 85
