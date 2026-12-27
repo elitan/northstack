@@ -335,6 +335,16 @@ version's section (`python3 scripts/release.py`).
 
   **Upgrade:** nothing to do.
 
+- Tables that were nearly empty at the last clean shutdown keep using their
+  indexes when they grow quickly. SQLite saved "this table has 1 row" and then
+  read whole tables, for up to about 30 minutes after a launch or an import:
+  the session lookup of every signed-in request, the job claim, and app queries
+  alike. `northstack::db::connect` now makes saved statistics (`sqlite_stat1`)
+  say at least 100 rows; those of bigger tables are unchanged.
+
+  **Upgrade:** nothing to do. Existing databases are corrected when the app
+  opens them.
+
 ## 0.4.0
 
 - Built-in realtime server push via Server-Sent Events (`App::realtime(Realtime::new())`):
