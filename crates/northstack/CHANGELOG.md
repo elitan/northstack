@@ -10,6 +10,15 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Emails survive a longer outage of the mail provider. When sending failed, it
+  was tried 5 times over two and a half minutes, and then the email was dead in
+  `/_admin` until somebody retried it. Now it is tried 10 times over about 85
+  minutes. Emails queued before the upgrade keep their 5 tries. An address that
+  can never work is also tried 10 times, and a password reset that arrives late
+  may have expired (after an hour).
+
+  **Upgrade:** nothing to do.
+
 - File uploads on a slow connection no longer fail. `POST /files` (`uploadFile`)
   ended with a 408 after `REQUEST_TIMEOUT_SECS` (30 s), so a 25 MB file needed
   about 7 Mbit/s. That variable no longer applies to it. An upload now ends
