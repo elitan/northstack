@@ -470,6 +470,7 @@ fn is_framework_file(path: &str) -> bool {
         ".github/workflows/release.yml",
         "web/e2e/realtime-reconnect.spec.ts",
         "web/e2e/realtime.spec.ts",
+        "web/e2e/session.spec.ts",
     ];
     DIRS.iter().any(|d| path.starts_with(d)) || FILES.contains(&path)
 }
@@ -1063,6 +1064,7 @@ lto = "thin"
             ".github/workflows/release.yml",
             "web/e2e/realtime-reconnect.spec.ts",
             "web/e2e/realtime.spec.ts",
+            "web/e2e/session.spec.ts",
         ] {
             assert!(is_framework_file(f), "{f}");
         }

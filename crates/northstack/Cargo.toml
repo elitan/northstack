@@ -40,4 +40,6 @@ ts-rs = { version = "12", features = ["chrono-impl", "uuid-impl", "serde-json-im
 uuid = { version = "1.29.1", features = ["serde", "v4", "v7"] }
 
 [dev-dependencies]
+# As in an app that uses reqwest with its default features.
+reqwest = { version = "0.12", default-features = false, features = ["http2"] }
 tokio = { version = "1.54.1", features = ["test-util"] }
