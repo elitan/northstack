@@ -10,6 +10,15 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- A page whose code didn't load recovers. A page first opened while offline kept
+  its error page until the user pressed "Try again"; now it opens by itself when
+  the network is back. "Try again" also never worked when a deploy had removed
+  the page's file, or in Safari when a file that the page imports had failed. If
+  it fails again after a click, the browser now reloads the page, provided that
+  the server answers. A reload loses state kept in layouts.
+
+  **Upgrade:** nothing to do.
+
 - What `loading.tsx` stands in for appears as soon as its data is there. When a
   part of a page that loads its own data was opened (a panel, a tab), and after
   switching the organization or user from another page, `loading.tsx` stayed for

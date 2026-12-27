@@ -51,20 +51,37 @@ const special = import.meta.glob(["/app/not-found.tsx", "/app/error.tsx", "/app/
 // Each page's chunk is imported once. A failed import is kept until the user
 // navigates or retries (rendering must see the same error), then forgotten.
 const pageModules = new Map<Lazy, Promise<PageModule>>();
-const failedPages = new Set<Lazy>();
+const failedPages = new Map<Lazy, unknown>(); // with their error
+let clickedRetry: Lazy[] = []; // the user pressed "Try again" for these, and is still there
 
 function importPage(page: Lazy): Promise<PageModule> {
   let module = pageModules.get(page);
   if (!module) {
-    module = announce(page());
-    module.catch(() => failedPages.add(page));
+    module = announce(
+      page().catch(async (error) => {
+        if (!(await reloadHelps(page))) throw error;
+        location.reload();
+        return forever;
+      }),
+    );
+    module.catch((error) => failedPages.set(page, error));
     pageModules.set(page, module);
   }
   return module;
 }
 
-function forgetFailedPages(): void {
-  for (const page of failedPages) pageModules.delete(page);
+// It failed again after "Try again": a deploy removed the file, or Safari remembers
+// that a file it imports failed. Only a new index.html helps, if there is one:
+// without it the browser's own error page would replace ours.
+async function reloadHelps(page: Lazy): Promise<boolean> {
+  if (!clickedRetry.includes(page)) return false;
+  const html = await fetch(location.href, { cache: "no-store", signal: AbortSignal.timeout(5000) }).catch(() => null);
+  return !!html?.ok && clickedRetry.includes(page);
+}
+
+function forgetFailedPages(clicked = false): void {
+  clickedRetry = clicked ? [...failedPages.keys()] : [];
+  for (const page of failedPages.keys()) pageModules.delete(page);
   failedPages.clear();
 }
 
@@ -235,7 +252,19 @@ class Boundary extends Component<BoundaryProps, BoundaryState> {
   }
   componentDidMount() {
     this.onScreen.current = true;
+    addEventListener("online", this.onOnline);
   }
+  componentWillUnmount() {
+    removeEventListener("online", this.onOnline);
+  }
+  onOnline = () => {
+    if ([...failedPages.values()].includes(this.state.error)) this.retry(false);
+  };
+  retry = (clicked: boolean) => {
+    forgetFailedPages(clicked);
+    this.props.reset();
+    this.setState({ error: null });
+  };
   render() {
     const { error } = this.state;
     if (error === null) {
@@ -248,11 +277,8 @@ class Boundary extends Component<BoundaryProps, BoundaryState> {
     if (isUnauthorized(error) && hasLoginRoute && this.props.pathname !== "/login") {
       return <RedirectToLogin />;
     }
-    const retry = () => {
-      forgetFailedPages();
-      this.props.reset();
-      this.setState({ error: null });
-    };
+    // An error page that retries by itself must not reload over and over.
+    const retry = () => this.retry(!!navigator.userActivation?.isActive);
     return <ErrorPage error={error instanceof Error ? error : new Error(String(error))} retry={retry} />;
   }
 }
