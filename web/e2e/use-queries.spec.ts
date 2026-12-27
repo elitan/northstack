@@ -158,6 +158,15 @@ for (const code of ["INTERNAL", "NOT_FOUND", "UNAUTHORIZED"] as const) {
     await app.shows(FAILURES[code]);
     await app.waitsFor("list"); // still not answered
 
+    if (code === "UNAUTHORIZED") {
+      // The session is over, so the router dropped the hanging one: the next page asks again.
+      await app.page.getByRole("link", { name: "list" }).click();
+      await expect.poll(() => app.sent.list).toBe(2);
+      await app.answer("list");
+      await app.shows("2 listed");
+      return;
+    }
+
     // The late answer changes nothing on the page, but it is in the cache.
     const answered = app.page.waitForResponse(/notes\.list/);
     await app.answer("list");
