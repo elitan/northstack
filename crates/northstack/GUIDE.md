@@ -1159,7 +1159,7 @@ Configuration (environment):
 | `DB_MAX_CONNECTIONS` | `8` | Pool size (readers run in parallel; writers take turns) |
 | `WORKER_CONCURRENCY` | `8` | Concurrent jobs per process |
 | `MIGRATE_ON_START` | `true` | |
-| `REQUEST_TIMEOUT_SECS` | `30` | |
+| `REQUEST_TIMEOUT_SECS` | `30` | How long a request may take until its response starts; then it ends with a 408. Doesn't apply to a backup started in `/_admin` |
 | `SHUTDOWN_TIMEOUT_SECS` | `5` | How long requests in flight may take to finish after SIGTERM (see "Stopping") |
 | `CPU_THREADS` | cores − 1 | Size of the `cpu::spawn` pool. Password hashing doesn't use that pool; it has as many threads of its own, at most 4 |
 | `LOG_FORMAT` | `json` | `pretty` for development |
@@ -1196,6 +1196,23 @@ back to `S3_*` or local `BACKUP_DIR`), and prunes old snapshots (`BACKUP_KEEP`,
 default 14). Run on demand with `app backup` or `/_admin`, and restore with
 `app restore --latest`. For continuous sub-second replication, you can also run
 [Litestream](https://litestream.io).
+
+Limits that matter with a large database or a slow connection to S3:
+
+- A scheduled backup may take 5 minutes, snapshot and upload together. That is
+  enough for a database of about 2.5 GB at 100 Mbit/s. After three failed
+  attempts the job is dead in `/_admin`. `app backup` and `/_admin` don't have
+  this limit, so for a larger database run `app backup` from the host's cron.
+- An upload to S3 may take 60 s plus a second per 250 KB (2 Mbit/s). S3 takes
+  at most 5 GB in one upload, so that is the largest backup.
+- A restore takes as long as it needs, and fails when S3 sends nothing for
+  60 s. The database is only replaced once the whole backup has arrived, so
+  there must be room for both next to each other.
+- One backup of a database runs at a time in a process. A scheduled one waits
+  for the one you started in `/_admin` (within its 5 minutes); starting a second
+  one there answers "a backup is already running". You can close the page
+  meanwhile: the result appears under Backups. If the app stops during a
+  backup, that backup is lost and not recorded.
 
 **Measured** against an equivalent Next.js 16 + Kysely + Postgres 16 app, each
 container limited to 1 CPU and 512 MB: about 6 MB of memory at rest and 12 MB

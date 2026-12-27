@@ -17,7 +17,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::extract::Request;
 use axum::http::{Extensions, HeaderMap, HeaderName, Method, StatusCode, Uri, Version};
+use axum::middleware::Next;
 use axum::response::IntoResponse;
 use clap::{Parser, Subcommand};
 use rust_embed::RustEmbed;
@@ -117,7 +119,8 @@ pub struct Config {
     /// Max concurrent jobs in this process.
     #[arg(long, env = "WORKER_CONCURRENCY", default_value_t = 8)]
     pub worker_concurrency: usize,
-    /// Per-request timeout in seconds.
+    /// Per-request timeout in seconds. Doesn't apply to a backup started in
+    /// `/_admin`.
     #[arg(long, env = "REQUEST_TIMEOUT_SECS", default_value_t = 30)]
     pub request_timeout_secs: u64,
     /// On SIGTERM/SIGINT, how long requests in flight may take to finish
@@ -301,7 +304,10 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
                 trusted,
             ));
         }
+        // Paths whose POST limits itself instead of having the request timeout.
+        let mut no_timeout = Vec::new();
         if let Some(admin) = self.admin.clone() {
+            no_timeout.push(crate::admin::RUN_BACKUP);
             router = router.merge(crate::admin::router(
                 pool.clone(),
                 self.cron.clone(),
@@ -354,10 +360,19 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
         }
         let request_id = HeaderName::from_static("x-request-id");
         router
-            .layer(tower_http::timeout::TimeoutLayer::with_status_code(
-                StatusCode::REQUEST_TIMEOUT,
-                request_timeout,
-            ))
+            .layer(axum::middleware::from_fn(move |req: Request, next: Next| {
+                let limited =
+                    req.method() != Method::POST || !no_timeout.contains(&req.uri().path());
+                async move {
+                    let res = next.run(req);
+                    if !limited {
+                        return res.await;
+                    }
+                    tokio::time::timeout(request_timeout, res)
+                        .await
+                        .unwrap_or_else(|_| StatusCode::REQUEST_TIMEOUT.into_response())
+                }
+            }))
             .layer(
                 tower_http::compression::CompressionLayer::new().compress_when(
                     DefaultPredicate::new()

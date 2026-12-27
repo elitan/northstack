@@ -44,6 +44,8 @@ use crate::orgs::OrgRole;
 
 const ADMIN_HTML: &str = include_str!("admin.html");
 const ADMIN_COOKIE: &str = "ns_admin";
+/// Takes as long as the backup does, so it has no request timeout.
+pub(crate) const RUN_BACKUP: &str = "/_admin/api/backups/run";
 const X_CONTENT_TYPE_OPTIONS: HeaderName = HeaderName::from_static("x-content-type-options");
 
 type AllowFn = Arc<dyn Fn(&AuthUser) -> bool + Send + Sync>;
@@ -261,7 +263,7 @@ pub(crate) fn router(
             axum::routing::post(clear_emails),
         )
         .route("/_admin/api/backups", axum::routing::get(list_backups))
-        .route("/_admin/api/backups/run", axum::routing::post(run_backup))
+        .route(RUN_BACKUP, axum::routing::post(run_backup))
         .route(
             "/_admin/api/backups/{id}/download",
             axum::routing::get(download_backup),
@@ -1840,11 +1842,18 @@ async fn run_backup(
     let actor = check_auth(&st, &headers, &extensions, true)?;
     let cfg = st
         .backups
-        .as_ref()
         .ok_or_else(|| RpcError::bad_request("backups are not configured on App"))?;
-    let rec = crate::backup::run(&st.pool, cfg).await?;
-    record_audit(&st.pool, &actor, "backup.run", "backup", &rec.key, "").await;
-    Ok(Json(rec))
+    let turn = crate::backup::turn(&st.pool)
+        .try_lock_owned()
+        .map_err(|_| RpcError::conflict("a backup is already running"))?;
+    // In its own task: it takes minutes with a large database, and must be
+    // finished and recorded also if the browser doesn't wait for it.
+    let backup = tokio::spawn(async move {
+        let rec = crate::backup::run_in_turn(&st.pool, &cfg, turn).await?;
+        record_audit(&st.pool, &actor, "backup.run", "backup", &rec.key, "").await;
+        Ok::<_, RpcError>(rec)
+    });
+    Ok(Json(backup.await.map_err(RpcError::internal)??))
 }
 
 async fn download_backup(

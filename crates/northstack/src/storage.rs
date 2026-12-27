@@ -32,9 +32,14 @@ use tokio::task::JoinHandle;
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Time limit for a whole S3 request, body included. Streamed downloads don't
-/// have one, because they last as long as the client needs.
+/// Time limit for a whole S3 request, body included. Uploads get more, see
+/// [`upload_timeout`]. Streamed downloads don't have one, because they last as
+/// long as the client needs.
 const S3_TIMEOUT: Duration = Duration::from_secs(60);
+/// An upload to S3 may be this slow on average (2 Mbit/s), in bytes per second.
+const MIN_UPLOAD_SPEED: u64 = 250_000;
+/// The most that S3 takes in one request.
+const S3_MAX_PUT: usize = 5 << 30;
 /// How long S3 may stay silent before a request, or a streamed body, fails.
 const S3_READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// Local files up to this size are read in one go, which costs the least CPU.
@@ -134,6 +139,9 @@ enum Backend {
     S3 {
         cfg: S3Config,
         http: reqwest::Client,
+        /// For uploads: reqwest counts the time it takes to send a body as
+        /// silence, so a read timeout would limit the whole upload.
+        uploads: reqwest::Client,
     },
 }
 
@@ -153,16 +161,21 @@ impl Storage {
 
     /// Store files in an S3-compatible bucket using AWS Signature V4.
     pub fn s3(cfg: S3Config) -> Self {
-        let http = reqwest::Client::builder()
-            // HTTP/2 (on as soon as an app enables it in reqwest) would put all
-            // downloads on one connection with one receive window: a few clients
-            // that stop reading fill it, and every other S3 request hangs.
-            .http1_only()
-            .read_timeout(S3_READ_TIMEOUT)
-            .build()
-            .expect("build storage reqwest client");
+        let client = |builder: reqwest::ClientBuilder| {
+            builder
+                // HTTP/2 (on as soon as an app enables it in reqwest) would put all
+                // downloads on one connection with one receive window: a few clients
+                // that stop reading fill it, and every other S3 request hangs.
+                .http1_only()
+                .build()
+                .expect("build storage reqwest client")
+        };
         Self {
-            backend: Backend::S3 { cfg, http },
+            backend: Backend::S3 {
+                cfg,
+                http: client(reqwest::Client::builder().read_timeout(S3_READ_TIMEOUT)),
+                uploads: client(reqwest::Client::builder()),
+            },
         }
     }
 
@@ -208,24 +221,30 @@ impl Storage {
                 tokio::fs::rename(&tmp, &path).await?;
                 Ok(())
             }
-            Backend::S3 { cfg, http } => {
+            Backend::S3 { cfg, uploads, .. } => {
                 let full_key = prefixed_key(&cfg.prefix, key);
                 let hash = payload_hash(&bytes).await?;
+                let size = bytes.len();
+                let hint = if size > S3_MAX_PUT {
+                    " (S3 takes at most 5 GB in one upload)"
+                } else {
+                    ""
+                };
                 let (url, mut headers) =
                     sign_s3_request_at(cfg, &Method::PUT, &full_key, &[], &hash, Utc::now())?;
                 headers.insert(reqwest::header::CONTENT_TYPE, content_type.parse()?);
-                let res = http
+                let res = uploads
                     .put(&url)
-                    .timeout(S3_TIMEOUT)
+                    .timeout(upload_timeout(size))
                     .headers(headers)
                     .body(bytes)
                     .send()
                     .await
-                    .with_context(|| format!("S3 PUT {key}"))?;
+                    .with_context(|| format!("S3 PUT {key} of {size} bytes{hint}"))?;
                 if !res.status().is_success() {
                     let status = res.status();
                     let body = res.text().await.unwrap_or_default();
-                    bail!("S3 PUT {key} failed ({status}): {body}");
+                    bail!("S3 PUT {key} of {size} bytes failed{hint} ({status}): {body}");
                 }
                 Ok(())
             }
@@ -252,7 +271,7 @@ impl Storage {
                     Err(e) => Err(e.into()),
                 }
             }
-            Backend::S3 { cfg, http } => {
+            Backend::S3 { cfg, http, .. } => {
                 let full_key = prefixed_key(&cfg.prefix, key);
                 let (url, headers) = sign_s3_request(cfg, &Method::GET, &full_key, &[])?;
                 let res = http
@@ -286,12 +305,12 @@ impl Storage {
     }
 
     /// Open an object, or one range of it, for streaming: the data is read as
-    /// the body is consumed, never all at once. `size` is the object's size, for
-    /// S3 servers that don't say how much they send.
+    /// the body is consumed, never all at once. `size` is the object's size if
+    /// known, for S3 servers that don't say how much they send.
     pub(crate) async fn open(
         &self,
         key: &str,
-        size: u64,
+        size: Option<u64>,
         range: Option<ByteRange>,
     ) -> anyhow::Result<Opened> {
         validate_key(key)?;
@@ -302,7 +321,7 @@ impl Storage {
                     .await?
                     .with_context(|| format!("opening {key}"))
             }
-            Backend::S3 { cfg, http } => {
+            Backend::S3 { cfg, http, .. } => {
                 let full_key = prefixed_key(&cfg.prefix, key);
                 let (url, headers) = sign_s3_request(cfg, &Method::GET, &full_key, &[])?;
                 // Without this header a server may choose to send it gzipped.
@@ -338,7 +357,10 @@ impl Storage {
                 };
                 let len = match &part {
                     Some((range, _)) => range.end - range.start,
-                    None => res.content_length().unwrap_or(size),
+                    None => res
+                        .content_length()
+                        .or(size)
+                        .with_context(|| format!("S3 GET {key}: no Content-Length"))?,
                 };
                 let body = Body::new(reqwest::Body::from(res));
                 Ok(Opened::Found(ObjectStream::new(None, body, len, part)))
@@ -358,7 +380,7 @@ impl Storage {
                     Err(e) => Err(e.into()),
                 }
             }
-            Backend::S3 { cfg, http } => {
+            Backend::S3 { cfg, http, .. } => {
                 let full_key = prefixed_key(&cfg.prefix, key);
                 let (url, headers) = sign_s3_request(cfg, &Method::DELETE, &full_key, &[])?;
                 let res = http
@@ -383,7 +405,7 @@ impl Storage {
         validate_key(key)?;
         match &self.backend {
             Backend::Local(root) => Ok(tokio::fs::try_exists(root.join(key)).await?),
-            Backend::S3 { cfg, http } => {
+            Backend::S3 { cfg, http, .. } => {
                 let full_key = prefixed_key(&cfg.prefix, key);
                 let (url, headers) = sign_s3_request(cfg, &Method::HEAD, &full_key, &[])?;
                 let res = http
@@ -418,7 +440,7 @@ impl Storage {
                 let prefix = prefix.to_string();
                 tokio::task::spawn_blocking(move || list_local(&root, &prefix)).await?
             }
-            Backend::S3 { cfg, http } => {
+            Backend::S3 { cfg, http, .. } => {
                 let full_prefix = prefixed_key(&cfg.prefix, prefix);
                 let mut items = Vec::new();
                 let mut next_page: Option<String> = None;
@@ -606,6 +628,11 @@ fn parse_content_range(value: &str) -> Option<(Range<u64>, u64)> {
     let (first, last, total): (u64, u64, u64) =
         (first.parse().ok()?, last.parse().ok()?, total.parse().ok()?);
     (first <= last && last < total).then(|| (first..last + 1, total))
+}
+
+/// Time limit for an upload of `size` bytes to S3, the answer included.
+fn upload_timeout(size: usize) -> Duration {
+    S3_TIMEOUT + Duration::from_secs(size as u64 / MIN_UPLOAD_SPEED)
 }
 
 pub(crate) fn s3_from_env(prefix: &str) -> Option<S3Config> {
@@ -987,7 +1014,7 @@ mod tests {
             .await
             .unwrap();
         let size = 2 * SMALL_FILE;
-        let Opened::Found(obj) = storage.open("a", size, None).await.unwrap() else {
+        let Opened::Found(obj) = storage.open("a", Some(size), None).await.unwrap() else {
             panic!("not found");
         };
         let file = std::fs::File::options().write(true).open(dir.join("a"));

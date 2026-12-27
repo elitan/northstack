@@ -10,6 +10,20 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Backing up and restoring no longer fail with a large database or a slow
+  connection to S3. `app restore` gave up after 60 s in total, which at
+  100 Mbit/s is a backup of about 750 MB; now it only gives up when S3 sends
+  nothing for 60 s, and it writes to disk as it downloads instead of holding
+  the backup in memory. `app backup` had the same 60 s for its upload; it now
+  gets another second per 250 KB, like every upload with `Storage::put`.
+  "Run backup" in `/_admin` was cut off by `REQUEST_TIMEOUT_SECS`, without a
+  record; it now runs until it's done and is recorded, also when you close the
+  page. Only one backup of a database runs at a time in a process: a second
+  click says so, and a scheduled backup waits. Scheduled backups still have
+  5 minutes in total (about 2.5 GB at 100 Mbit/s, see "Backups" in the guide).
+
+  **Upgrade:** nothing to do.
+
 - An app stopped right after it started always closes its database. Before, the
   cleanup that runs at the start could leave a connection open, and with it the
   `-wal` file. Nothing was lost: SQLite reads that file on the next start.
