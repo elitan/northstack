@@ -84,7 +84,8 @@ version's section (`python3 scripts/release.py`).
   finished. Now, per query, a change is fetched at once, changes that arrive
   close together share a refetch (at most one starts every 250 ms), and a
   refetch in flight isn't cancelled for a new change (unless it hangs for 10 s)
-  but followed by one more, so the page ends with the final data.
+  but followed by one more, so the page ends with the final data. Hidden tabs
+  keep refetching too, about once a second.
 
   **Upgrade:** nothing to do.
 

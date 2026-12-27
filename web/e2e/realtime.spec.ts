@@ -242,6 +242,24 @@ test("a hidden page keeps refetching", async ({ app }) => {
   await app.shows(1);
 });
 
+test("steady changes refetch in a hidden Firefox tab, where every timer takes a second", async ({ app }) => {
+  await app.page.evaluate(() => {
+    server.auto = true;
+    const { setTimeout } = window;
+    window.setTimeout = ((run: () => void, ms = 0) => setTimeout(run, Math.max(ms, 1_000))) as typeof window.setTimeout;
+  });
+  for (let i = 0; i < 25; i++) {
+    await app.change();
+    await app.wait(200);
+  }
+  // 5 s of changes: about one refetch every 1.2 s. (None, if every change set the timer again.)
+  const { list, stats } = await app.requests();
+  expect(list).toBeGreaterThanOrEqual(2);
+  expect(stats).toBeGreaterThanOrEqual(2);
+  await app.wait(1_000);
+  await app.shows(25);
+});
+
 test("a refetch that hangs while changes wait is restarted", async ({ app }) => {
   await app.change();
   await app.wait(1);
