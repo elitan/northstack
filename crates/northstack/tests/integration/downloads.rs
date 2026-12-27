@@ -15,6 +15,8 @@ use axum::response::{IntoResponse, Response};
 use northstack::testing::{TestDb, db};
 use northstack::{App, Files, PutFileOptions, S3Config, Storage};
 use sqlx::migrate::Migrator;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 static NONE: Migrator = Migrator::DEFAULT;
@@ -62,6 +64,9 @@ async fn s3_object(
         "{method} {}",
         range.as_deref().unwrap_or("everything")
     ));
+    if method == Method::GET {
+        assert_eq!(headers["accept-encoding"], "identity");
+    }
     let Some(bytes) = s3.objects.lock().unwrap().get(&key).cloned() else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -97,10 +102,21 @@ async fn s3_object(
 }
 
 async fn serve(router: axum::Router) -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await });
     url
+}
+
+fn s3_at(endpoint: String) -> Storage {
+    Storage::s3(S3Config {
+        endpoint,
+        bucket: "bucket".into(),
+        region: "auto".into(),
+        access_key_id: "id".into(),
+        secret_access_key: "secret".into(),
+        prefix: String::new(),
+    })
 }
 
 struct Server {
@@ -130,14 +146,7 @@ impl Server {
                 .route("/bucket/{*key}", axum::routing::any(s3_object))
                 .layer(axum::extract::DefaultBodyLimit::disable())
                 .with_state(s3.clone());
-            Storage::s3(S3Config {
-                endpoint: serve(router).await,
-                bucket: "bucket".into(),
-                region: "auto".into(),
-                access_key_id: "id".into(),
-                secret_access_key: "secret".into(),
-                prefix: String::new(),
-            })
+            s3_at(serve(router).await)
         } else {
             Storage::local(&dir)
         };
@@ -405,4 +414,56 @@ async fn a_client_that_leaves_stops_the_s3_read() {
     tokio::time::timeout(HANGS, s3.closed())
         .await
         .expect("the S3 connection is closed");
+}
+
+/// Such a response just ends when the connection closes, so only the size in
+/// the database tells a cut one from a whole one.
+#[tokio::test]
+async fn a_dropped_s3_connection_fails_the_download_without_a_content_length() {
+    let server = Server::new(false).await;
+    let (url, id) = server.put(b"0123456789", "video/mp4").await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let storage = s3_at(format!("http://{}", listener.local_addr().unwrap()));
+    let app = App::<()>::new().files(Files::new(storage));
+    let s3_url = serve(app.router((), server.db.pool(), REQUEST_TIMEOUT)).await;
+    let url = url.replace(&server.url, &s3_url);
+    assert!(url.ends_with(&id));
+
+    for (sent, complete) in [("0123456789", true), ("012", false)] {
+        let s3 = async {
+            let (mut conn, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                assert!(conn.read_buf(&mut request).await.unwrap() > 0);
+            }
+            let res = format!("HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n{sent}");
+            conn.write_all(res.as_bytes()).await.unwrap();
+        };
+        // The response may fail before its headers are out, or in the body.
+        let download = async { reqwest::get(&url).await?.bytes().await };
+        let (_, body) = tokio::join!(s3, download);
+        assert_eq!(body.is_ok(), complete, "S3 sent {sent}: {body:?}");
+    }
+}
+
+/// Over HTTP/2 all downloads would share one connection and its receive window,
+/// so a few stalled clients would block every other request to S3.
+#[tokio::test]
+async fn s3_is_not_offered_http2() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let storage = s3_at(format!("https://{}", listener.local_addr().unwrap()));
+    let hello = async {
+        let (mut conn, _) = listener.accept().await.unwrap();
+        // A TLS record: type, version, length, and then the ClientHello.
+        let mut head = [0; 5];
+        conn.read_exact(&mut head).await.unwrap();
+        let mut hello = vec![0; u16::from_be_bytes([head[3], head[4]]).into()];
+        conn.read_exact(&mut hello).await.unwrap();
+        hello
+    };
+    let (hello, res) = tokio::join!(hello, storage.exists("a"));
+    assert!(res.is_err());
+    // The list of protocols: 9 bytes, with one name of 8.
+    let only_http1 = b"\x00\x09\x08http/1.1";
+    assert!(hello.windows(only_http1.len()).any(|w| w == only_http1));
 }

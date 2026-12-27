@@ -15,6 +15,8 @@ type Progress = {
   /** How long it may hang: PATIENCE, more after hangs in a row. */
   patience: number;
   timer: ReturnType<typeof setTimeout> | undefined;
+  /** When `timer` should fire. */
+  due: number;
 };
 
 const progress = new WeakMap<Query, Progress>();
@@ -22,7 +24,7 @@ const progress = new WeakMap<Query, Progress>();
 function progressOf(query: Query): Progress {
   let p = progress.get(query);
   if (!p) {
-    p = { behind: false, started: -Infinity, patience: PATIENCE, timer: undefined };
+    p = { behind: false, started: -Infinity, patience: PATIENCE, timer: undefined, due: 0 };
     progress.set(query, p);
   }
   return p;
@@ -50,14 +52,19 @@ export function changed(keys: string[]): void {
 
 /** Schedule the fetch this query needs next, if any. */
 function plan(query: Query, p: Progress): void {
-  clearTimeout(p.timer);
   if (!p.behind) return;
   // Also when a fetch that read old data just marked it fresh. If the query
   // isn't on the page, this makes it refetch when it is again.
   query.invalidate();
   const next = p.started + (isFetching(query) ? p.patience : ROUND);
+  // Keep a timer that is right already: in a hidden tab Firefox delays every new
+  // one by a second, so with steady changes a timer set again each time never fires.
+  if (p.timer !== undefined && p.due === next) return;
+  clearTimeout(p.timer);
+  p.due = next;
   // Always a timer, so events that arrive in one chunk share the fetch.
   p.timer = setTimeout(() => {
+    p.timer = undefined;
     if (!p.behind || !query.isActive() || query.isStatic()) return;
     const cancelRefetch = isFetching(query);
     if (cancelRefetch) p.patience = Math.min(p.patience * 2, MAX_PATIENCE);
