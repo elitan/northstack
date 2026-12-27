@@ -16,10 +16,10 @@ version's section (`python3 scripts/release.py`).
   typically waited 50 ms and up to 400 ms. It now starts within a few
   milliseconds. Workers check for jobs more often while jobs keep coming, which
   costs a little CPU per job, and a transaction that enqueues thousands of jobs
-  takes longer (3,000 jobs: about 25 ms), which other writes wait for. Writes
-  that have waited long for such a transaction then go before its first jobs.
-  Scheduling a job for later (`run_at` in the future) no longer wakes the
-  workers.
+  takes longer (3,000 jobs: about 25 ms), which other writes wait for. A write
+  transaction (`northstack::db::begin`) that has waited long for it then goes
+  before its first jobs; single writes straight to the pool don't. Scheduling a
+  job for later (`run_at` in the future) no longer wakes the workers.
 
   **Upgrade:** nothing to do.
 
