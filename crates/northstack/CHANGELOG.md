@@ -10,6 +10,12 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- An app stopped right after it started always closes its database. Before, the
+  cleanup that runs at the start could leave a connection open, and with it the
+  `-wal` file. Nothing was lost: SQLite reads that file on the next start.
+
+  **Upgrade:** nothing to do.
+
 - A page in a layout that loads data opens one round trip sooner: its code now
   loads while the layout waits for its data, not after.
 
