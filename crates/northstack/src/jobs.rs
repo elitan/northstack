@@ -18,14 +18,14 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sqlx::{SqliteExecutor, SqlitePool};
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::cleanup::{ago, delete_in_batches};
@@ -84,6 +84,7 @@ pub(crate) async fn enqueue_raw<'e>(
     timeout: Duration,
     opts: EnqueueOptions,
 ) -> sqlx::Result<Option<i64>> {
+    let due = opts.run_at.is_none_or(|at| at <= Utc::now());
     let row: Option<(i64,)> = sqlx::query_as(
         r#"
         INSERT INTO northstack_jobs (kind, payload, run_at, run_key, max_attempts, timeout_secs)
@@ -100,22 +101,60 @@ pub(crate) async fn enqueue_raw<'e>(
     .bind(timeout.as_secs().clamp(1, i32::MAX as u64) as i32)
     .fetch_optional(db)
     .await?;
-    if row.is_some() {
+    // A job for later has nothing to start now; the poll finds it.
+    if due && row.is_some() {
         wake_workers();
     }
     Ok(row.map(|r| r.0))
 }
 
-/// Wakes idle workers in this process when a job is enqueued.
-static WAKE: Notify = Notify::const_new();
+/// Changes when a job is enqueued. Every worker loop in this process has a
+/// receiver (there can be several, e.g. one per pool), so each sees a wake-up
+/// once, also if it was busy at the time.
+static WAKE: LazyLock<watch::Sender<()>> = LazyLock::new(|| watch::Sender::new(()));
 
-/// Wake every idle worker loop in this process (there can be several, e.g.
-/// one per pool), and leave a permit for a loop that is busy claiming right
-/// now. `notify_one` alone could wake a loop on another pool and leave the
-/// right one asleep until its next poll.
+/// Wake every idle worker loop in this process. A busy one looks for jobs again
+/// as soon as it is done.
 pub(crate) fn wake_workers() {
-    WAKE.notify_waiters();
-    WAKE.notify_one();
+    WAKE.send_replace(());
+}
+
+/// Look again this many ms after a wake-up, each counted from the last look:
+/// the job may be in a transaction that hasn't committed yet.
+const RECHECK: &[u64] = &[1, 4, 20, 100, 400];
+
+/// Decides when an idle worker loop looks for jobs again.
+struct Idle {
+    wake: watch::Receiver<()>,
+    /// What is left of [`RECHECK`] since the last wake-up.
+    recheck: &'static [u64],
+}
+
+impl Idle {
+    fn new(wake: watch::Receiver<()>) -> Self {
+        Self { wake, recheck: &[] }
+    }
+
+    /// Wait for a wake-up or the next recheck or, after the last one, `poll`.
+    async fn wait(&mut self, poll: Duration) {
+        let Some((&pause, rest)) = self.recheck.split_first() else {
+            tokio::select! {
+                _ = self.wake.changed() => self.recheck = RECHECK,
+                _ = tokio::time::sleep(poll) => {}
+            }
+            return;
+        };
+        tokio::select! {
+            // Another job, and another transaction to wait for: start over. The
+            // first pause is taken here, so that a transaction that enqueues
+            // thousands of jobs doesn't make the worker look for each.
+            _ = self.wake.changed() => {
+                self.recheck = &RECHECK[1..];
+                tokio::time::sleep(Duration::from_millis(RECHECK[0])).await;
+            }
+            _ = tokio::time::sleep(Duration::from_millis(pause)) => self.recheck = rest,
+        }
+    }
 }
 
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -448,9 +487,7 @@ pub async fn run_workers<S: Clone + Send + Sync + 'static>(
     ));
     tracing::info!(concurrency, kinds = ?jobs.kinds(), "workers started");
 
-    // After a wake-up that found nothing, look again shortly: the job may have
-    // been enqueued in a transaction that hadn't committed yet.
-    let mut recheck: &[u64] = &[];
+    let mut idle = Idle::new(WAKE.subscribe());
     loop {
         // Wait for at least one free slot.
         let first = tokio::select! {
@@ -473,7 +510,6 @@ pub async fn run_workers<S: Clone + Send + Sync + 'static>(
                     });
                 }
                 drop(held);
-                recheck = &[];
                 // There may be more ready work; loop immediately.
                 continue;
             }
@@ -482,17 +518,8 @@ pub async fn run_workers<S: Clone + Send + Sync + 'static>(
         }
         drop(held);
 
-        if let Some((&ms, rest)) = recheck.split_first() {
-            recheck = rest;
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_millis(ms)) => {}
-                _ = shutdown.cancelled() => break,
-            }
-            continue;
-        }
         tokio::select! {
-            _ = WAKE.notified() => recheck = &[20, 100, 400],
-            _ = tokio::time::sleep(config.poll_interval) => {}
+            _ = idle.wait(config.poll_interval) => {}
             _ = shutdown.cancelled() => break,
         }
     }
@@ -552,6 +579,101 @@ mod tests {
         assert_eq!(backoff(2), Duration::from_secs(20));
         assert_eq!(backoff(3), Duration::from_secs(40));
         assert_eq!(backoff(50), Duration::from_secs(3600));
+    }
+
+    /// How many ms of paused time pass before each of the next looks for jobs.
+    async fn pauses<const N: usize>(idle: &mut Idle) -> [u128; N] {
+        let mut pauses = [0; N];
+        for pause in &mut pauses {
+            let start = tokio::time::Instant::now();
+            idle.wait(Duration::from_secs(1)).await;
+            *pause = start.elapsed().as_millis();
+        }
+        pauses
+    }
+
+    /// One wake-up is enough for a job that commits up to half a second later,
+    /// and each loop gets it once.
+    #[tokio::test(start_paused = true)]
+    async fn every_loop_rechecks_after_a_wake_up_and_then_polls() {
+        let wake = watch::Sender::new(());
+        let mut loops = [0; 2].map(|_| Idle::new(wake.subscribe()));
+        wake.send_replace(());
+        for idle in &mut loops {
+            assert_eq!(pauses(idle).await, [0, 1, 4, 20, 100, 400, 1000, 1000]);
+        }
+    }
+
+    /// Whichever pause it arrives in, a wake-up ends it and starts the
+    /// rechecks over: its job may commit late too.
+    #[tokio::test(start_paused = true)]
+    async fn a_wake_up_during_a_recheck_is_not_lost() {
+        for done in 0..RECHECK.len() {
+            let wake = watch::Sender::new(());
+            let mut idle = Idle::new(wake.subscribe());
+            wake.send_replace(());
+            for _ in 0..1 + done {
+                pauses::<1>(&mut idle).await;
+            }
+            let (pauses, ()) = tokio::join!(pauses(&mut idle), async {
+                wake.send_replace(()); // polled second, so in the pause now
+            });
+            assert_eq!(pauses, [1, 4, 20, 100, 400, 1000], "after {done} rechecks");
+        }
+    }
+
+    /// A transaction that enqueues without a break: a look every millisecond.
+    #[tokio::test(start_paused = true)]
+    async fn constant_wake_ups_neither_starve_nor_flood_a_loop() {
+        let wake = watch::Sender::new(());
+        let mut idle = Idle::new(wake.subscribe());
+        wake.send_replace(());
+        assert_eq!(pauses(&mut idle).await, [0]);
+        for _ in 0..100 {
+            for _ in 0..50 {
+                wake.send_replace(());
+            }
+            assert_eq!(pauses(&mut idle).await, [1]);
+        }
+    }
+
+    /// Other tests in this process enqueue too and share [`WAKE`], so this one
+    /// runs in a process of its own.
+    #[test]
+    fn only_a_job_that_is_due_wakes_the_workers() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "jobs::tests::wake_ups_process", "--ignored"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{text}");
+        assert!(text.contains("1 passed"), "{text}");
+    }
+
+    #[tokio::test]
+    #[ignore = "not a test by itself: only_a_job_that_is_due_wakes_the_workers starts it"]
+    async fn wake_ups_process() {
+        #[derive(Serialize, serde::Deserialize)]
+        struct Noop;
+        impl Job for Noop {
+            const KIND: &'static str = "test.noop";
+        }
+        let db = setup().await;
+        let mut wake = WAKE.subscribe();
+        let hour = chrono::Duration::hours(1);
+        for (run_at, wakes) in [
+            (Some(Utc::now() + hour), false),
+            (Some(Utc::now() - hour), true),
+            (None, true),
+        ] {
+            let opts = EnqueueOptions {
+                run_at,
+                run_key: None,
+            };
+            enqueue_with(&*db, &Noop, opts).await.unwrap();
+            assert_eq!(wake.has_changed().unwrap(), wakes, "{run_at:?}");
+            wake.mark_unchanged();
+        }
     }
 
     async fn setup() -> TestDb {

@@ -10,6 +10,16 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Background jobs start right after they are enqueued. A worker that had just
+  been woken slept for up to 400 ms without noticing new jobs, so a job that
+  followed another within half a second, such as the next step of a pipeline,
+  typically waited 50 ms and up to 400 ms. It now starts within a few
+  milliseconds. Workers check for jobs more often while jobs keep coming, which
+  costs a little CPU per job. Scheduling a job for later (`run_at` in the
+  future) no longer wakes the workers.
+
+  **Upgrade:** nothing to do.
+
 - Deleting expired rows no longer blocks the app. The hourly cleanup (also run
   at startup) of finished jobs, expired sessions, invites, verifications and
   old emails, and `/_admin`'s job purge, deleted everything in one statement:
