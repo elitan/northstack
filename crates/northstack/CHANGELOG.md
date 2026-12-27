@@ -10,6 +10,16 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- What `loading.tsx` stands in for appears as soon as its data is there. When a
+  part of a page that loads its own data was opened (a panel, a tab), and after
+  switching the organization or user from another page, `loading.tsx` stayed for
+  at least 300 ms, also when the data took 5 ms.
+
+  **Upgrade:** nothing to do. Optional: opening such a part replaces the page
+  with `loading.tsx` and loses the scroll position. To keep the page on screen
+  meanwhile, open it with `startTransition(() => setOpen(true))`, with
+  `startTransition` from `"react"`.
+
 ## 0.5.0
 
 - Emails survive a longer outage of the mail provider. When sending failed, it

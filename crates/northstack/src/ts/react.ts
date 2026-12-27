@@ -93,6 +93,20 @@ function changesSession(name: string, input: unknown): boolean {
   return SESSION_MUTATIONS.has(name);
 }
 
+let onArrival = () => {};
+
+/** Internal hook registered by the router: something a component on the page waited for has arrived, or failed. */
+export function setArrivalHandler(fn: () => void): void {
+  onArrival = fn;
+}
+
+/** Internal: tell the router when this promise, which a component is about to wait for, is done. */
+export function announce<T>(thrown: T): T {
+  const arrived = () => onArrival();
+  if (thrown instanceof Promise) thrown.then(arrived, arrived);
+  return thrown;
+}
+
 type QueryOptions<K extends QueryName> = {
   /** Poll: refetch every N ms (or decide from the current data; false stops). */
   refetchInterval?: number | false | ((data: Output<K> | undefined) => number | false);
@@ -130,8 +144,13 @@ export function query<K extends QueryName>(name: K) {
      * page's loading.tsx shows meanwhile) and returns it, never undefined.
      * Errors go to the page's error.tsx; NOT_FOUND shows not-found.tsx.
      */
-    useQuery: (input: Input<K>, options?: QueryOptions<K>): Output<K> =>
-      useSuspenseQuery(request(input, options)).data,
+    useQuery: (input: Input<K>, options?: QueryOptions<K>): Output<K> => {
+      try {
+        return useSuspenseQuery(request(input, options)).data;
+      } catch (thrown) {
+        throw announce(thrown);
+      }
+    },
     /** The same query for `useQueries`, which loads several at once. */
     query: request,
     /** Call the procedure directly, outside React. */
@@ -165,7 +184,7 @@ export function useQueries<T extends unknown[]>(...queries: { [I in keyof T]: Qu
   try {
     return useSuspenseQueries({ queries }).map((result) => result.data) as T;
   } catch (thrown) {
-    throw thrown instanceof Promise ? Promise.all(withoutData().map((query) => query?.promise)) : thrown;
+    throw thrown instanceof Promise ? announce(Promise.all(withoutData().map((query) => query?.promise))) : thrown;
   }
 }
 

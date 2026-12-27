@@ -1,10 +1,11 @@
 // Framework test (not copied into apps): when another user or organization
 // becomes active, nothing loaded before may show, and a login leads back to the
 // page that asked for it. A query that failed is asked again on the next visit.
-// And a page in a layout that loads data opens as soon as it can. The example
-// has no login and no such layout, so this builds a small app with the
-// framework's client and pages of its own. The test answers for the server, and
-// only when it wants to, so nothing depends on how fast anything is.
+// And a page in a layout that loads data opens as soon as it can, and so does
+// anything loading.tsx stood in for. The example has no login and no such
+// layout, so this builds a small app with the framework's client and pages of
+// its own. The test answers for the server, and only when it wants to, so
+// nothing depends on how fast anything is.
 import { expect as baseExpect, test as base, type BrowserContext, type Page, type Route } from "@playwright/test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -76,6 +77,30 @@ const FILES = {
     export default () => {
       const who = useQueries(d1.query(null), d2.query(null));
       return <><h1>d: {[...new Set(who)].join(" and ")}</h1><Actions /></>;
+    };`,
+  // Parts that load their data when a button is pressed: one query, three
+  // siblings with a query each, and ten queries in one component.
+  "app/parts/page.tsx": `
+    import { useState } from "react";
+    import { useQueries, type PageProps } from "northstack";
+    import { query } from "../../northstack/react";
+    import { Actions } from "../actions";
+    const q = query("test.part" as never) as any;
+    const One = ({ id }: { id: string }) => <p>one {id}: {q.useQuery(id)}</p>;
+    const All = ({ ids }: { ids: string[] }) => <p>all: {useQueries(...ids.map((id) => q.query(id))).join(" ")}</p>;
+    const TEN = Array.from({ length: 10 }, (_, i) => String(i));
+    export default ({ searchParams }: PageProps) => {
+      const [open, setOpen] = useState("");
+      return <>
+        <h1>Parts</h1>
+        {["one", "siblings", "all"].map((name) => <button key={name} onClick={() => setOpen(name)}>open {name}</button>)}
+        <a href="/parts?q=x">to x</a>
+        {open === "one" && <One id="1" />}
+        {open === "siblings" && ["1", "2", "3"].map((id) => <One key={id} id={id} />)}
+        {open === "all" && <All ids={TEN} />}
+        {searchParams.q && <One id={searchParams.q} />}
+        <Actions />
+      </>;
     };`,
   // A button per mutation, once with useMutation and once with call. \`next\` in
   // the page's localStorage is where to go afterwards.
@@ -481,6 +506,114 @@ async function openTimed(page: Page, server: Server, path: string) {
   await page.goto(path);
 }
 const stopLongTimers = (page: Page) => page.evaluate(() => void (document.title = "no long timers"));
+/** From now on no time passes either, so 300 ms are never over, however slow the machine is. */
+async function stopTime(page: Page) {
+  await stopLongTimers(page);
+  await page.evaluate(() => {
+    const now = performance.now();
+    performance.now = () => now;
+  });
+}
+/** Records in `window.shown` what comes and goes: "loading" and every part of /parts. */
+const record = (page: Page) =>
+  page.evaluate(() => {
+    const shown: string[] = [];
+    let last = "";
+    const look = () => {
+      const visible = [...document.querySelectorAll("main p, body p")].filter((p) => p.getClientRects().length > 0);
+      const now = [...new Set(visible.map((p) => p.textContent!.split(":")[0]!))].filter((t) => /^(Loading|one|all)/.test(t)).join(", ");
+      if (now !== last) shown.push((last = now) || "-");
+    };
+    new MutationObserver(look).observe(document, { childList: true, subtree: true, attributes: true, characterData: true });
+    Object.assign(window, { shown });
+  });
+const shown = (page: Page) => page.evaluate(() => (window as unknown as { shown: string[] }).shown);
+const loading = (page: Page) => page.getByText("Loading", { exact: true });
+
+test("a part that loads data when it opens shows as soon as its data is there", async ({ page, server }) => {
+  await openTimed(page, server, "/parts");
+  await expect(heading(page, "Parts")).toBeVisible();
+  await stopTime(page);
+  await record(page);
+  server.hold = true;
+  await press(page, "open one");
+  await expect(loading(page)).toBeVisible();
+  await expect.poll(() => server.held.length).toBe(1);
+  await server.release();
+  await expect(page.getByText("one 1: ann@1")).toBeVisible();
+  await expect(heading(page, "Parts")).toBeVisible();
+  expect(await shown(page)).toEqual(["Loading", "one 1"]);
+});
+
+test("the next page shows as soon as its data is there after a switch of organization", async ({ page, server }) => {
+  await openTimed(page, server, "/a");
+  await expect(heading(page, "a: ann@1")).toBeVisible();
+  await then(page, "/b");
+  await stopTime(page);
+  server.hold = true;
+  await press(page, "orgs.setActive");
+  await expect(loading(page)).toBeVisible();
+  await showsNothingOld(page, server);
+  await server.release("ann@2"); // the layout's query, and those of the page that was left
+  await expect(page.getByText("header: ann@2")).toBeVisible();
+  await expect(page.getByText("ann@1").filter({ visible: true })).toHaveCount(0);
+  await expect.poll(() => server.held.map((h) => `${h.name} ${h.who}`)).toContain("test.b ann@2");
+  await server.release();
+  await expect(heading(page, "b: ann@2")).toBeVisible();
+});
+
+test("sibling parts whose data arrives one by one appear together, once", async ({ page, server }) => {
+  await openTimed(page, server, "/parts");
+  await expect(heading(page, "Parts")).toBeVisible();
+  await stopTime(page);
+  await record(page);
+  server.hold = true;
+  await press(page, "open siblings");
+  await expect.poll(() => server.held.length).toBe(3);
+  for (const held of [...server.held].reverse()) {
+    await expect(loading(page)).toBeVisible();
+    await answerAndSettle(page, held);
+  }
+  await expect(page.getByText("one 3: ann@1")).toBeVisible();
+  expect(await shown(page)).toEqual(["Loading", "one 1, one 2, one 3"]);
+});
+
+test("leaving while a part loads: its late answer changes nothing", async ({ page, server }) => {
+  await openTimed(page, server, "/parts");
+  await expect(heading(page, "Parts")).toBeVisible();
+  server.hold = true;
+  await press(page, "open one");
+  await expect(loading(page)).toBeVisible();
+  await expect.poll(() => server.held.length).toBe(1);
+  const [late] = server.held;
+  server.held = [];
+  // The next page is held: its data isn't there yet when the late answer comes.
+  await page.evaluate(() => {
+    const a = Object.assign(document.createElement("a"), { href: "/c", textContent: "out" });
+    document.body.append(a);
+    a.click();
+  });
+  await expect.poll(() => server.held.map((h) => h.name)).toEqual(["test.c"]);
+  await answerAndSettle(page, late!);
+  await expect(page).toHaveURL("/c");
+  await expect(page.getByText("one 1")).toHaveCount(0);
+  await server.release();
+  await expect(heading(page, "c: ann@1")).toBeVisible();
+});
+
+test("a search that changes a query keeps the page until the answer is there", async ({ page, server }) => {
+  await openTimed(page, server, "/parts?q=milk");
+  await expect(page.getByText("one milk: ann@1")).toBeVisible();
+  await stopTime(page);
+  await record(page);
+  server.hold = true;
+  await go(page, "x");
+  await expect.poll(() => server.held.length).toBe(1);
+  await expect(page.getByText("one milk: ann@1")).toBeVisible();
+  await server.release();
+  await expect(page.getByText("one x: ann@1")).toBeVisible();
+  expect(await shown(page)).toEqual(["one x"]);
+});
 
 test("a page in a slow layout opens as soon as its data is there", async ({ page, server }) => {
   await openTimed(page, server, "/");
