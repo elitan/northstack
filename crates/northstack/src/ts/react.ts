@@ -17,6 +17,19 @@ export function refresh(): Promise<void> {
   return queryClient.invalidateQueries();
 }
 
+/**
+ * Internal: forget the queries whose first load failed. The router does this when
+ * the user leaves the page: a kept error would be thrown again on the next visit,
+ * without asking the server. (Not earlier: rendering must see the same error, or
+ * a page that keeps failing would ask forever.)
+ */
+export function forgetFailedQueries(): void {
+  queryClient.removeQueries({
+    type: "inactive",
+    predicate: ({ state }) => state.status === "error" && state.data === undefined,
+  });
+}
+
 const SESSION_MUTATIONS = new Set([
   "auth.login",
   "auth.signup",

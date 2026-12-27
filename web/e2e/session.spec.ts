@@ -1,6 +1,7 @@
 // Framework test (not copied into apps): when another user or organization
 // becomes active, nothing loaded before may show, and a login leads back to the
-// page that asked for it. The example has no login, so this builds a small app
+// page that asked for it. And a query that failed is asked again on the next
+// visit. The example has no login, so this builds a small app
 // with the framework's client and pages of its own. The test answers for the
 // server, and only when it wants to, so nothing depends on how fast anything is.
 import { expect as baseExpect, test as base, type BrowserContext, type Page, type Route } from "@playwright/test";
@@ -24,6 +25,7 @@ const FILES = {
   "app/page.tsx": `
     import { Actions } from "./actions";
     export default () => <><h1>Home</h1><Actions /></>;`,
+  "app/not-found.tsx": `export default () => <h1>Not found</h1>;`,
   "app/loading.tsx": `export default () => <p>Loading</p>;`,
   "app/login/page.tsx": `
     import type { PageProps } from "northstack";
@@ -104,6 +106,8 @@ class Server {
   user: string | null = null;
   org = 1;
   loginFails = false;
+  /** What every query gets instead of the data: this status, or no answer at all. */
+  fails: 404 | 500 | "dropped" | null = null;
   /** Queries wait for \`release\`. */
   hold = false;
   held: { name: string; who: string; answer: () => Promise<void> }[] = [];
@@ -131,6 +135,11 @@ class Server {
     }
     const who = this.user && `${this.user}@${this.org}`;
     this.queries.push(`${name} ${who}`);
+    if (this.fails === "dropped") return route.abort("connectionreset");
+    if (this.fails) {
+      const code = this.fails === 404 ? "NOT_FOUND" : "INTERNAL";
+      return route.fulfill({ status: this.fails, json: { code, message: "broken" } });
+    }
     const answer = () => (who ? route.fulfill({ json: who }).catch(() => {}) : unauthorized());
     if (!this.hold) return answer();
     this.held.push({ name, who: String(who), answer });
@@ -379,3 +388,80 @@ test("removing somebody else keeps the page", async ({ page, server }) => {
   await expect.poll(() => server.held.length).toBeGreaterThan(0);
   await expect(heading(page, "a: ann@1")).toBeVisible();
 });
+
+// In a, the layout's query fails as well; c only has its own.
+for (const path of ["a", "c"]) {
+  // The requests one visit makes: only errors that may go away are tried again, twice.
+  for (const [fails, requests] of [[500, 3], ["dropped", 3], [404, 1]] as const) {
+    test(`${path}: after a failed load (${fails}) the next visit asks again, and nothing before it`, async ({ page, server }) => {
+      server.user = "ann";
+      await page.clock.install(); // retries of a 500 wait on the clock
+      await page.goto("/");
+      server.fails = fails;
+      await go(page, path);
+      const error = heading(page, fails === 404 ? "Not found" : "Something went wrong");
+      await expect(async () => {
+        await page.clock.runFor(10_000);
+        await expect(error).toBeVisible({ timeout: 100 });
+      }).toPass();
+      await page.clock.runFor(60_000);
+      await expect(error).toBeVisible();
+      expect(server.queries).toHaveLength(requests);
+
+      // Still broken on the second visit: again no more than one visit's requests.
+      await page.goBack();
+      await expect(heading(page, "Home")).toBeVisible();
+      await go(page, path);
+      await expect(async () => {
+        await page.clock.runFor(10_000);
+        await expect(error).toBeVisible({ timeout: 100 });
+      }).toPass();
+      await page.clock.runFor(60_000);
+      expect(server.queries).toHaveLength(2 * requests);
+
+      server.fails = null;
+      await page.goBack();
+      await expect(heading(page, "Home")).toBeVisible();
+      await go(page, path);
+      await expect(heading(page, `${path}: ann@1`)).toBeVisible();
+    });
+  }
+
+  test(`${path}: Try again asks again`, async ({ page, server }) => {
+    server.user = "ann";
+    await page.clock.install();
+    await page.goto("/");
+    server.fails = 500;
+    await go(page, path);
+    const retry = page.getByRole("button", { name: "Try again" });
+    await expect(async () => {
+      await page.clock.runFor(10_000);
+      await expect(retry).toBeVisible({ timeout: 100 });
+    }).toPass();
+    server.fails = null;
+    await retry.click();
+    await expect(async () => {
+      await page.clock.runFor(1_000);
+      await expect(heading(page, `${path}: ann@1`)).toBeVisible({ timeout: 100 });
+    }).toPass();
+  });
+
+  test(`${path}: a 401 leads to the login page once`, async ({ page, server }) => {
+    await page.goto("/");
+    await page.evaluate(() => {
+      const replace = history.replaceState.bind(history);
+      localStorage.redirects = "0";
+      history.replaceState = (...args) => {
+        localStorage.redirects = String(Number(localStorage.redirects) + 1);
+        replace(...args);
+      };
+    });
+    await go(page, path);
+    await expect(heading(page, "Login")).toBeVisible();
+    await expect(page).toHaveURL(`/login?next=%2F${path}`);
+    expect(server.queries).toHaveLength(1);
+    expect(await page.evaluate(() => localStorage.redirects)).toBe("1");
+    await page.goBack();
+    await expect(heading(page, "Home")).toBeVisible();
+  });
+}

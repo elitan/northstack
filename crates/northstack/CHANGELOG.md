@@ -24,11 +24,13 @@ version's section (`python3 scripts/release.py`).
   `sessionChanged` from `"northstack"` and call `sessionChanged();` in the
   `onSuccess` of each of those mutations, before `navigate(...)`.
 
-- Logging in leads back to the page that asked for it. In 0.4.0 and earlier, a
-  user sent to `/login` by an `UNAUTHORIZED` query could stay on `/login` after
-  logging in, until they reloaded the page. An error or `UNAUTHORIZED` from a
-  query in a `layout.tsx` now also shows `error.tsx` or leads to `/login`;
-  before, the whole page went blank.
+- A query that failed is asked again the next time the user visits the page. In
+  0.4.0 and earlier, a page whose first load failed (a server error, a dropped
+  connection, `NOT_FOUND`, `UNAUTHORIZED`) kept showing that error on later
+  visits without asking the server, until a reload or 5 minutes without a visit.
+  That could also keep a user on `/login` after logging in. An error or
+  `UNAUTHORIZED` from a query in a `layout.tsx` now also shows `error.tsx` or
+  leads to `/login`; before, the whole page went blank.
 
   **Upgrade:** nothing to do.
 

@@ -25,7 +25,7 @@ import React, {
   useState,
 } from "react";
 import { RpcClientError } from "./client";
-import { isStartingOver, queryClient } from "./react";
+import { forgetFailedQueries, isStartingOver, queryClient } from "./react";
 
 type Comp = React.ComponentType<any>;
 type PageModule = { default: Comp };
@@ -189,8 +189,7 @@ function RedirectToLogin() {
   const pathname = usePathname();
   useEffect(() => {
     if (pathname !== location.pathname) return; // already on the way to another page
-    // Or the page would throw the same error again after the login, and other
-    // pages could show what they loaded before it.
+    // The session is over: whoever logs in next must not see what it loaded.
     queryClient.removeQueries({ type: "inactive" });
     const next = location.pathname + location.search;
     const href = next && next !== "/" ? `/login?next=${encodeURIComponent(next)}` : "/login";
@@ -350,6 +349,7 @@ function useNavigation() {
           if (toTop && samePath) scrollTo(0, 0);
           scrollToTop = toTop && !samePath;
           forgetFailedPages();
+          if (!samePath) forgetFailedQueries();
           // New search params keep the page, however long they take. A page left
           // in a mutation's onSuccess goes at once: its queries refetch next, and
           // may be about something that was just deleted.
