@@ -190,6 +190,32 @@ version's section (`python3 scripts/release.py`).
 
   **Upgrade:** nothing to do.
 
+- `just check` warns about foreign keys without an index, and the guide shows
+  the right index for lists in an organization. The guide's earlier advice (an
+  index that matches the `ORDER BY`) made SQLite read other organizations' rows
+  to find one organization's list. A missing index also makes each delete of an
+  organization, user or file read the whole table while other writes wait. The
+  warning doesn't fail the check.
+
+  **Upgrade:**
+  1. Run `just check` and read the `warning:` lines after `ok   gen-db`. Each
+     names a column and prints a `CREATE INDEX` line.
+  2. Run `just migration add_foreign_key_indexes` and put those lines in the new
+     file. If the app lists the table's rows filtered by that column, the
+     columns after it must be the list's `ORDER BY` columns, in the same order
+     and direction: `(org_id, created_at DESC, id DESC)` for `WHERE org_id = $1
+     ORDER BY created_at DESC, id DESC`.
+  3. Look at the other lists that filter by `org_id` or `user_id` too (in
+     `server/src/features/*/db.rs`): the check can't see an index that has the
+     filter column but lacks the sort columns. Give those an index like the one
+     in step 2.
+  4. In the same migration, `DROP INDEX` an old index with only the `ORDER BY`
+     columns (like `(created_at DESC, id DESC)`) if no list without that filter
+     uses it.
+  5. Run `just check` again; the warnings are gone. On a large table the
+     migration takes a few seconds and other writes wait, so deploy it at a
+     quiet time.
+
 ## 0.4.0
 
 - Built-in realtime server push via Server-Sent Events (`App::realtime(Realtime::new())`):
