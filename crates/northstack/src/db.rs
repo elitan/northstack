@@ -287,16 +287,19 @@ mod tests {
     #[tokio::test]
     async fn raising_statistics_does_not_wait_for_a_long_write() {
         let db = crate::testing::db(&sqlx::migrate::Migrator::DEFAULT).await;
+        // Another connection from the pool would raise the statistics when it
+        // opens, so this one does everything, also holding the lock.
+        let mut writer = db.acquire().await.unwrap();
         // Saves "1 row" for this table.
         sqlx::raw_sql(
             "CREATE TABLE t (a INTEGER); CREATE INDEX t_a ON t (a);
              INSERT INTO t VALUES (1); ANALYZE t;",
         )
-        .execute(&*db)
+        .execute(&mut *writer)
         .await
         .unwrap();
         let path: String = sqlx::query_scalar("SELECT file FROM pragma_database_list")
-            .fetch_one(&*db)
+            .fetch_one(&mut *writer)
             .await
             .unwrap();
         // The lock is held until this has returned, and this connection would
@@ -309,14 +312,17 @@ mod tests {
             .connect()
             .await
             .unwrap();
-        let writer = begin(&db).await.unwrap();
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut *writer)
+            .await
+            .unwrap();
         let raised =
             tokio::time::timeout(Duration::from_secs(120), raise_small_statistics(&mut conn))
                 .await
                 .expect("waits for the lock with the connection's own busy timeout");
         let error = raised.expect_err("the database is locked");
         assert!(error.to_string().contains("locked"), "{error}");
-        writer.rollback().await.unwrap();
+        sqlx::query("ROLLBACK").execute(&mut *writer).await.unwrap();
 
         // Without the lock it works.
         raise_small_statistics(&mut conn).await.unwrap();
