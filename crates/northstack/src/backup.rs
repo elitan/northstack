@@ -238,22 +238,30 @@ pub async fn restore(storage: &Storage, key: &str, target_db: &Path) -> anyhow::
         tokio::fs::create_dir_all(parent).await?;
     }
     let tmp = TempFile(target_db.with_extension(format!("restore-{}", uuid::Uuid::new_v4())));
-    let mut file = tokio::fs::File::options()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&tmp.0)
-        .await?;
-    // However long it takes, as long as data keeps coming. Fails if the download
-    // ends early.
-    let mut data = obj.body.into_data_stream();
-    while let Some(chunk) = poll_fn(|cx| Pin::new(&mut data).poll_next(cx)).await {
-        let chunk = chunk.with_context(|| {
-            format!("downloading backup {key:?} failed; the database is unchanged")
-        })?;
-        file.write_all(&chunk).await?;
-    }
-    file.sync_all().await?;
+    let download = async {
+        let mut file = tokio::fs::File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&tmp.0)
+            .await?;
+        // However long it takes, as long as data keeps coming. Fails if the
+        // download ends early.
+        let mut data = obj.body.into_data_stream();
+        while let Some(chunk) = poll_fn(|cx| Pin::new(&mut data).poll_next(cx)).await {
+            file.write_all(&chunk?).await?;
+        }
+        // Not only `sync_all`: tokio writes in the background, and only `flush`
+        // reports that the last write failed, e.g. because the disk is full.
+        file.flush().await?;
+        file.sync_all().await?;
+        let written = file.metadata().await?.len();
+        ensure!(written == obj.len, "{written} of {} bytes on disk", obj.len);
+        anyhow::Ok(file)
+    };
+    let mut file = download
+        .await
+        .with_context(|| format!("downloading backup {key:?} failed; the database is unchanged"))?;
     let mut start = Vec::new();
     file.rewind().await?;
     file.take(SQLITE_MAGIC.len() as u64)
