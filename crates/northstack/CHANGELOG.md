@@ -10,6 +10,11 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- A page in a layout that loads data opens one round trip sooner: its code now
+  loads while the layout waits for its data, not after.
+
+  **Upgrade:** nothing to do.
+
 - Background jobs start right after they are enqueued. A worker that had just
   been woken slept for up to 400 ms without noticing new jobs, so a job that
   followed another within half a second, such as the next step of a pipeline,

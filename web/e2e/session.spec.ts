@@ -138,12 +138,15 @@ class Server {
   hold = false;
   held: { name: string; who: string; answer: () => Promise<void> }[] = [];
   queries: string[] = [];
+  /** The app's files that were requested. */
+  files: string[] = [];
 
   constructor(readonly dist: string) {}
 
   handle = async (route: Route) => {
     const { pathname } = new URL(route.request().url());
     if (!pathname.startsWith("/rpc/")) {
+      this.files.push(pathname);
       const file = join(this.dist, extname(pathname) ? pathname : "index.html");
       if (!existsSync(file)) return route.fulfill({ status: 404 });
       return route.fulfill({ body: readFileSync(file), contentType: TYPES[extname(file)] });
@@ -491,6 +494,20 @@ test("a page in a slow layout opens as soon as its data is there", async ({ page
   await expect.poll(() => server.held.length).toBe(1); // the page's query
   await server.release();
   await expect(heading(page, "a: ann@1")).toBeVisible();
+});
+
+test("a page's code loads while its layout waits for data", async ({ page, server }) => {
+  server.user = "ann";
+  await page.goto("/");
+  await expect(heading(page, "Home")).toBeVisible();
+  server.hold = true;
+  const { length } = server.files;
+  await go(page, "a");
+  await expect.poll(() => server.held.map((h) => h.name)).toEqual(["test.header"]);
+  await expect.poll(() => server.files.slice(length)).toEqual([expect.stringMatching(/\/page-.*\.js$/)]);
+  await server.release();
+  await expect(heading(page, "a: ann@1")).toBeVisible();
+  expect(server.files.length).toBe(length + 1);
 });
 
 test("a slow part of a layout, in a <Suspense> of its own, shows as soon as its data is there", async ({ page, server }) => {

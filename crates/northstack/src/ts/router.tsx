@@ -414,6 +414,11 @@ function Router() {
       )}
     </QueryErrorResetBoundary>
   );
+  // React gets to the page once its layouts have their data. Load its code meanwhile.
+  const onLayoutWait = () => {
+    nav.onWait();
+    if (m) importPage(m.route.page);
+  };
   let node: React.ReactNode = page;
   for (const Layout of [...(m?.route.layouts ?? layoutsFor([]))].reverse()) {
     node = <Layout params={params}>{node}</Layout>;
@@ -424,7 +429,7 @@ function Router() {
         <OnShow path={pathname} onShow={nav.onShow} />
         <QueryErrorResetBoundary>
           {({ reset }) => (
-            <Boundary pathname={pathname} reset={reset} onWait={nav.onWait}>
+            <Boundary pathname={pathname} reset={reset} onWait={onLayoutWait}>
               {node}
             </Boundary>
           )}
