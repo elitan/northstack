@@ -234,7 +234,7 @@ async fn background_word_count() {
     assert_eq!(fetched.word_count, Some(6));
 
     let stats: NoteStats = client.call("notes.stats", &json!(null)).await.unwrap();
-    assert_eq!((stats.total, stats.words), (1, 6));
+    assert_eq!((stats.total, stats.words, stats.uncounted), (1, 6, 0));
 }
 
 /// The analyze job tolerates a note deleted before it runs.
