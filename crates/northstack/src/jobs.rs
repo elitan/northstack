@@ -645,17 +645,54 @@ mod tests {
         }
     }
 
-    /// Other tests in this process enqueue too and share [`WAKE`], so this one
-    /// runs in a process of its own.
-    #[test]
-    fn only_a_job_that_is_due_wakes_the_workers() {
+    /// Runs an ignored test in a process of its own, for what all tests in one
+    /// process share: [`WAKE`] and [`crate::db::WAITING`].
+    fn run_alone(test: &str) {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "jobs::tests::wake_ups_process", "--ignored"])
+            .args(["--exact", &format!("jobs::tests::{test}"), "--ignored"])
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success(), "{text}");
         assert!(text.contains("1 passed"), "{text}");
+    }
+
+    #[test]
+    fn only_a_job_that_is_due_wakes_the_workers() {
+        run_alone("wake_ups_process");
+    }
+
+    #[test]
+    fn only_an_idle_worker_lets_long_waiting_writes_go_first() {
+        run_alone("writes_first_process");
+    }
+
+    #[tokio::test]
+    #[ignore = "not a test by itself: only_an_idle_worker_lets_long_waiting_writes_go_first starts it"]
+    async fn writes_first_process() {
+        use crate::db::{WAITING, Waiting};
+        let db = setup().await;
+        for (id, was_idle) in [(1, true), (2, false)] {
+            add(&db, id, 1, None).await;
+            let mut write = Some(WAITING.start());
+            tokio::time::sleep(Waiting::LONG).await;
+            // Look after every step of the claim whether it waits for the
+            // write, and let the write go once it does.
+            let mut claim = std::pin::pin!(claim(&db, 1, was_idle));
+            let mut waited = false;
+            let claimed = std::future::poll_fn(|cx| {
+                let step = claim.as_mut().poll(cx);
+                if step.is_pending() && WAITING.holds_someone_up() {
+                    waited = true;
+                    write = None;
+                }
+                step
+            })
+            .await
+            .unwrap();
+            assert_eq!(claimed.len(), 1);
+            assert_eq!(waited, was_idle);
+        }
     }
 
     #[tokio::test]

@@ -102,12 +102,12 @@ pub(crate) struct Waiting(watch::Sender<BTreeMap<u64, Instant>>);
 
 impl Waiting {
     /// From here SQLite's pauses are long.
-    const LONG: Duration = Duration::from_millis(50);
+    pub(crate) const LONG: Duration = Duration::from_millis(50);
     /// SQLite's longest pause: by then the writer has tried.
     const PAUSE: Duration = Duration::from_millis(100);
 
     /// Counts as waiting until the result is dropped.
-    fn start(&self) -> impl Drop + '_ {
+    pub(crate) fn start(&self) -> impl Drop + '_ {
         struct Guard<'a>(&'a Waiting, u64);
         impl Drop for Guard<'_> {
             fn drop(&mut self) {
@@ -122,6 +122,12 @@ impl Waiting {
             waiting.insert(id, Instant::now());
         });
         Guard(self, id)
+    }
+
+    /// Is anyone in [`Self::let_long_waiting_go_first`]?
+    #[cfg(test)]
+    pub(crate) fn holds_someone_up(&self) -> bool {
+        self.0.receiver_count() > 0
     }
 
     /// Wait, but not for long, until the writers that have waited long by now
