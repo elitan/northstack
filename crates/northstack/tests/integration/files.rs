@@ -198,6 +198,19 @@ async fn b2c_auth_without_orgs_scopes_private_files_to_uploader() {
     let (status, _) = bob.get(&format!("/files/{}", private_file.id)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
+    // A matching ETag or a range is no way around that.
+    let tag = format!("\"{}\"", private_file.id);
+    for (name, value) in [("if-none-match", tag.as_str()), ("range", "bytes=0-1")] {
+        for (client, want) in [
+            (&anon, StatusCode::UNAUTHORIZED),
+            (&bob, StatusCode::FORBIDDEN),
+        ] {
+            let client = client.clone().with_header(name, value);
+            let (status, _) = client.get(&format!("/files/{}", private_file.id)).await;
+            assert_eq!(status, want, "{name}");
+        }
+    }
+
     // Bob cannot delete Alice's file.
     let (status, _) = bob.delete(&format!("/files/{}", private_file.id)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);

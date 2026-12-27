@@ -628,6 +628,9 @@ await api.profile.setAvatar.call({ fileId: uploaded.id });
   `Cache-Control`; scriptable types (`text/html`, `image/svg+xml`, JavaScript,
   XML) are always forced to `Content-Disposition: attachment`. Default size
   limit is 25 MiB (`Files::max_bytes`).
+- **Downloads:** streamed from disk or S3, so large files need no extra memory,
+  and `REQUEST_TIMEOUT_SECS` only covers the time until the download starts.
+  `Range` requests work (video seeking, resuming), and text formats are gzipped.
 - **Server-side & low-level storage:** `northstack::files::{put, meta, get, delete}`
   operate on `northstack_files` from Rust (e.g. saving a generated export in a
   background job). Underneath, `northstack::Storage::from_env()` stores blobs on

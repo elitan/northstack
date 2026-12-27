@@ -13,16 +13,34 @@
 //! - When `S3_BUCKET` is not set, uses local disk under `STORAGE_DIR` (default
 //!   `data/storage`).
 
+use std::io::{Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context as TaskContext, Poll, ready};
 use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
+use axum::body::{Body, BodyDataStream, Bytes};
 use chrono::{DateTime, Utc};
+use futures_core::Stream;
 use hmac::{Hmac, Mac};
 use reqwest::Method;
 use sha2::{Digest, Sha256};
+use tokio::task::JoinHandle;
 
 type HmacSha256 = Hmac<Sha256>;
+
+/// Time limit for a whole S3 request, body included. Streamed downloads don't
+/// have one, because they last as long as the client needs.
+const S3_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long S3 may stay silent before a request, or a streamed body, fails.
+const S3_READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// Local files up to this size are read in one go, which costs the least CPU.
+const SMALL_FILE: u64 = 1024 * 1024;
+/// Read size for larger local files, and so the memory one download needs.
+const CHUNK: u64 = 256 * 1024;
 
 /// Configuration for an S3-compatible bucket (AWS S3, R2, Tigris, MinIO, ...).
 #[derive(Debug, Clone)]
@@ -53,6 +71,59 @@ pub struct ObjectMeta {
     pub modified_at: Option<DateTime<Utc>>,
 }
 
+/// One range of an HTTP `Range` header. Offsets are not checked against the
+/// object's size yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ByteRange {
+    /// `bytes=a-`
+    From(u64),
+    /// `bytes=a-b`, both ends included.
+    Between(u64, u64),
+    /// `bytes=-n`: the last `n` bytes.
+    Last(u64),
+}
+
+impl ByteRange {
+    /// The offsets this selects in an object of `total` bytes, or `None` if it
+    /// selects nothing.
+    fn resolve(self, total: u64) -> Option<Range<u64>> {
+        let range = match self {
+            Self::From(start) => start..total,
+            Self::Between(start, last) => start..last.saturating_add(1).min(total),
+            Self::Last(n) => total.saturating_sub(n)..total,
+        };
+        (!range.is_empty()).then_some(range)
+    }
+
+    fn header(self) -> String {
+        match self {
+            Self::From(start) => format!("bytes={start}-"),
+            Self::Between(start, last) => format!("bytes={start}-{last}"),
+            Self::Last(n) => format!("bytes=-{n}"),
+        }
+    }
+}
+
+/// Result of [`Storage::open`].
+pub(crate) enum Opened {
+    NotFound,
+    /// The requested range lies outside the object.
+    RangeNotSatisfiable,
+    Found(ObjectStream),
+}
+
+/// An object that is read while it is being sent.
+pub(crate) struct ObjectStream {
+    /// Fails if the storage delivers fewer (or more) bytes than `len`. Dropping
+    /// it stops the read and closes the S3 connection.
+    pub body: Body,
+    /// Bytes in `body`. `None` if the S3 server didn't say.
+    pub len: Option<u64>,
+    /// The part of the object in `body` and the object's full size. `None` when
+    /// `body` is the whole object.
+    pub part: Option<(Range<u64>, u64)>,
+}
+
 #[derive(Debug, Clone)]
 enum Backend {
     Local(PathBuf),
@@ -79,7 +150,7 @@ impl Storage {
     /// Store files in an S3-compatible bucket using AWS Signature V4.
     pub fn s3(cfg: S3Config) -> Self {
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(60))
+            .read_timeout(S3_READ_TIMEOUT)
             .build()
             .expect("build storage reqwest client");
         Self {
@@ -124,6 +195,7 @@ impl Storage {
                     sign_s3_request(cfg, &Method::PUT, &full_key, &[], bytes, Some(content_type))?;
                 let res = http
                     .put(&url)
+                    .timeout(S3_TIMEOUT)
                     .headers(headers)
                     .body(bytes.to_vec())
                     .send()
@@ -164,6 +236,7 @@ impl Storage {
                 let (url, headers) = sign_s3_request(cfg, &Method::GET, &full_key, &[], &[], None)?;
                 let res = http
                     .get(&url)
+                    .timeout(S3_TIMEOUT)
                     .headers(headers)
                     .send()
                     .await
@@ -191,6 +264,57 @@ impl Storage {
         }
     }
 
+    /// Open an object, or one range of it, for streaming: the data is read as
+    /// the body is consumed, never all at once.
+    pub(crate) async fn open(&self, key: &str, range: Option<ByteRange>) -> anyhow::Result<Opened> {
+        validate_key(key)?;
+        match &self.backend {
+            Backend::Local(root) => {
+                let path = root.join(key);
+                tokio::task::spawn_blocking(move || open_local(&path, range))
+                    .await?
+                    .with_context(|| format!("opening {key}"))
+            }
+            Backend::S3 { cfg, http } => {
+                let full_key = prefixed_key(&cfg.prefix, key);
+                let (url, headers) = sign_s3_request(cfg, &Method::GET, &full_key, &[], &[], None)?;
+                let mut req = http.get(&url).headers(headers);
+                if let Some(range) = range {
+                    req = req.header(reqwest::header::RANGE, range.header());
+                }
+                let res = req.send().await.with_context(|| format!("S3 GET {key}"))?;
+                match res.status() {
+                    reqwest::StatusCode::NOT_FOUND => return Ok(Opened::NotFound),
+                    reqwest::StatusCode::RANGE_NOT_SATISFIABLE => {
+                        return Ok(Opened::RangeNotSatisfiable);
+                    }
+                    status if !status.is_success() => {
+                        let body = res.text().await.unwrap_or_default();
+                        bail!("S3 GET {key} failed ({status}): {body}");
+                    }
+                    _ => {}
+                }
+                // A server that ignores `Range` answers 200 with the whole object.
+                let part = if res.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+                    let part = res
+                        .headers()
+                        .get(reqwest::header::CONTENT_RANGE)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(parse_content_range);
+                    Some(part.with_context(|| format!("S3 GET {key}: invalid Content-Range"))?)
+                } else {
+                    None
+                };
+                let len = match &part {
+                    Some((range, _)) => Some(range.end - range.start),
+                    None => res.content_length(),
+                };
+                let body = Body::new(reqwest::Body::from(res));
+                Ok(Opened::Found(ObjectStream::new(None, body, len, part)))
+            }
+        }
+    }
+
     /// Delete an object. Deleting a missing key is not an error.
     pub async fn delete(&self, key: &str) -> anyhow::Result<()> {
         validate_key(key)?;
@@ -209,6 +333,7 @@ impl Storage {
                     sign_s3_request(cfg, &Method::DELETE, &full_key, &[], &[], None)?;
                 let res = http
                     .delete(&url)
+                    .timeout(S3_TIMEOUT)
                     .headers(headers)
                     .send()
                     .await
@@ -234,6 +359,7 @@ impl Storage {
                     sign_s3_request(cfg, &Method::HEAD, &full_key, &[], &[], None)?;
                 let res = http
                     .head(&url)
+                    .timeout(S3_TIMEOUT)
                     .headers(headers)
                     .send()
                     .await
@@ -279,6 +405,7 @@ impl Storage {
                     let (url, headers) = sign_s3_request(cfg, &Method::GET, "", &query, &[], None)?;
                     let res = http
                         .get(&url)
+                        .timeout(S3_TIMEOUT)
                         .headers(headers)
                         .send()
                         .await
@@ -327,6 +454,144 @@ impl Storage {
             }
         }
     }
+}
+
+impl ObjectStream {
+    fn new(
+        first: Option<Bytes>,
+        rest: Body,
+        len: Option<u64>,
+        part: Option<(Range<u64>, u64)>,
+    ) -> Self {
+        let body = Body::from_stream(ExactLen {
+            first,
+            rest: rest.into_data_stream(),
+            left: len,
+        });
+        Self { body, len, part }
+    }
+}
+
+/// Yields `first`, then `rest`, and fails unless that is exactly `left` bytes:
+/// a cut connection or file must never look like a complete download.
+struct ExactLen {
+    first: Option<Bytes>,
+    rest: BodyDataStream,
+    left: Option<u64>,
+}
+
+impl Stream for ExactLen {
+    type Item = Result<Bytes, axum::BoxError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
+        let next = match self.first.take() {
+            Some(bytes) => Some(Ok(bytes)),
+            None => ready!(Pin::new(&mut self.rest).poll_next(cx)),
+        };
+        Poll::Ready(match next {
+            Some(Ok(bytes)) => match self.left {
+                None => Some(Ok(bytes)),
+                Some(left) => match left.checked_sub(bytes.len() as u64) {
+                    Some(left) => {
+                        self.left = Some(left);
+                        Some(Ok(bytes))
+                    }
+                    None => Some(Err("stored object is longer than announced".into())),
+                },
+            },
+            Some(Err(e)) => Some(Err(e.into())),
+            None => match self.left {
+                Some(left) if left > 0 => {
+                    Some(Err(format!("stored object ended {left} bytes early").into()))
+                }
+                _ => None,
+            },
+        })
+    }
+}
+
+/// Reads the next `left` bytes of a file, one chunk at a time and only when
+/// asked for. (`tokio::fs::File` would copy every chunk once more.)
+struct FileChunks {
+    file: Arc<std::fs::File>,
+    left: u64,
+    reading: Option<JoinHandle<std::io::Result<Bytes>>>,
+}
+
+impl Stream for FileChunks {
+    type Item = std::io::Result<Bytes>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
+        if self.left == 0 {
+            return Poll::Ready(None);
+        }
+        let (file, len) = (self.file.clone(), self.left.min(CHUNK));
+        let reading = self
+            .reading
+            .get_or_insert_with(|| tokio::task::spawn_blocking(move || read_up_to(&file, len)));
+        let read = ready!(Pin::new(reading).poll(cx));
+        self.reading = None;
+        Poll::Ready(match read.unwrap_or_else(|e| Err(e.into())) {
+            // The file got shorter. `ExactLen` turns that into an error.
+            Ok(bytes) if bytes.is_empty() => None,
+            Ok(bytes) => {
+                self.left -= bytes.len() as u64;
+                Some(Ok(bytes))
+            }
+            Err(e) => Some(Err(e)),
+        })
+    }
+}
+
+fn read_up_to(file: &std::fs::File, len: u64) -> std::io::Result<Bytes> {
+    let mut buf = Vec::with_capacity(len as usize);
+    file.take(len).read_to_end(&mut buf)?;
+    Ok(buf.into())
+}
+
+/// Open a local file and read its first chunk, in one go on a blocking thread:
+/// a small file costs no more than reading it whole.
+fn open_local(path: &Path, range: Option<ByteRange>) -> std::io::Result<Opened> {
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Opened::NotFound),
+        Err(e) => return Err(e),
+    };
+    let total = file.metadata()?.len();
+    let part = match range.map(|r| r.resolve(total)) {
+        Some(None) => return Ok(Opened::RangeNotSatisfiable),
+        Some(Some(range)) => Some((range, total)),
+        None => None,
+    };
+    let (start, len) = match &part {
+        Some((range, _)) => (range.start, range.end - range.start),
+        None => (0, total),
+    };
+    if start > 0 {
+        file.seek(SeekFrom::Start(start))?;
+    }
+    let first = read_up_to(&file, if len <= SMALL_FILE { len } else { CHUNK })?;
+    let rest = Body::from_stream(FileChunks {
+        left: len - first.len() as u64,
+        file: Arc::new(file),
+        reading: None,
+    });
+    let first = (!first.is_empty()).then_some(first);
+    Ok(Opened::Found(ObjectStream::new(
+        first,
+        rest,
+        Some(len),
+        part,
+    )))
+}
+
+/// `bytes 0-9/100` as `(0..10, 100)`.
+fn parse_content_range(value: &str) -> Option<(Range<u64>, u64)> {
+    let (range, total) = value.strip_prefix("bytes ")?.split_once('/')?;
+    let (first, last) = range.split_once('-')?;
+    let (first, last, total): (u64, u64, u64) =
+        (first.parse().ok()?, last.parse().ok()?, total.parse().ok()?);
+    (first <= last && last < total).then(|| (first..last + 1, total))
 }
 
 pub(crate) fn s3_from_env(prefix: &str) -> Option<S3Config> {
@@ -665,6 +930,49 @@ mod tests {
         assert!(validate_key("a/../b").is_err());
         assert!(validate_key("a//b").is_err());
         assert!(validate_key("a\\b").is_err());
+    }
+
+    #[test]
+    fn byte_ranges_resolve_against_the_size() {
+        use ByteRange::*;
+        assert_eq!(From(0).resolve(10), Some(0..10));
+        assert_eq!(From(9).resolve(10), Some(9..10));
+        assert_eq!(From(10).resolve(10), None);
+        assert_eq!(Between(2, 4).resolve(10), Some(2..5));
+        assert_eq!(Between(2, u64::MAX).resolve(10), Some(2..10));
+        assert_eq!(Between(10, 12).resolve(10), None);
+        assert_eq!(Last(3).resolve(10), Some(7..10));
+        assert_eq!(Last(99).resolve(10), Some(0..10));
+        assert_eq!(Last(0).resolve(10), None);
+        assert_eq!(From(0).resolve(0), None);
+
+        assert_eq!(parse_content_range("bytes 0-9/100"), Some((0..10, 100)));
+        for bad in [
+            "bytes */100",
+            "bytes 0-9/*",
+            "bytes 9-0/100",
+            "bytes 0-100/100",
+            "0-9/100",
+        ] {
+            assert_eq!(parse_content_range(bad), None, "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_cut_short_while_streaming_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("northstack-cut-{}", uuid::Uuid::new_v4()));
+        let storage = Storage::local(&dir);
+        storage
+            .put("a", &vec![1; 2 * SMALL_FILE as usize], "video/mp4")
+            .await
+            .unwrap();
+        let Opened::Found(obj) = storage.open("a", None).await.unwrap() else {
+            panic!("not found");
+        };
+        let file = std::fs::File::options().write(true).open(dir.join("a"));
+        file.unwrap().set_len(2 * CHUNK).unwrap();
+        assert!(axum::body::to_bytes(obj.body, usize::MAX).await.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

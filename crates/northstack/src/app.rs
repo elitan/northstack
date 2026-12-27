@@ -364,6 +364,7 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
                         .and(NotForContentType::const_new("text/event-stream"))
                         .and(|_: StatusCode, _: Version, _: &HeaderMap, ext: &Extensions| {
                             crate::web::encoding_undecided(ext)
+                                && ext.get::<crate::files::NoGzip>().is_none()
                         }),
                 ),
             )

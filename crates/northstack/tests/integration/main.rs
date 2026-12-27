@@ -9,6 +9,7 @@ mod backup;
 mod codegen;
 mod compress;
 mod db;
+mod downloads;
 mod files;
 mod frontend;
 mod jobs;
