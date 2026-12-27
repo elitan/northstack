@@ -117,8 +117,8 @@ pub(crate) struct ObjectStream {
     /// Fails if the storage delivers fewer (or more) bytes than `len`. Dropping
     /// it stops the read and closes the S3 connection.
     pub body: Body,
-    /// Bytes in `body`. `None` if the S3 server didn't say.
-    pub len: Option<u64>,
+    /// Bytes in `body`.
+    pub len: u64,
     /// The part of the object in `body` and the object's full size. `None` when
     /// `body` is the whole object.
     pub part: Option<(Range<u64>, u64)>,
@@ -150,6 +150,10 @@ impl Storage {
     /// Store files in an S3-compatible bucket using AWS Signature V4.
     pub fn s3(cfg: S3Config) -> Self {
         let http = reqwest::Client::builder()
+            // HTTP/2 (on as soon as an app enables it in reqwest) would put all
+            // downloads on one connection with one receive window: a few clients
+            // that stop reading fill it, and every other S3 request hangs.
+            .http1_only()
             .read_timeout(S3_READ_TIMEOUT)
             .build()
             .expect("build storage reqwest client");
@@ -265,8 +269,14 @@ impl Storage {
     }
 
     /// Open an object, or one range of it, for streaming: the data is read as
-    /// the body is consumed, never all at once.
-    pub(crate) async fn open(&self, key: &str, range: Option<ByteRange>) -> anyhow::Result<Opened> {
+    /// the body is consumed, never all at once. `size` is the object's size, for
+    /// S3 servers that don't say how much they send.
+    pub(crate) async fn open(
+        &self,
+        key: &str,
+        size: u64,
+        range: Option<ByteRange>,
+    ) -> anyhow::Result<Opened> {
         validate_key(key)?;
         match &self.backend {
             Backend::Local(root) => {
@@ -278,7 +288,11 @@ impl Storage {
             Backend::S3 { cfg, http } => {
                 let full_key = prefixed_key(&cfg.prefix, key);
                 let (url, headers) = sign_s3_request(cfg, &Method::GET, &full_key, &[], &[], None)?;
-                let mut req = http.get(&url).headers(headers);
+                // Without this header a server may choose to send it gzipped.
+                let mut req = http
+                    .get(&url)
+                    .headers(headers)
+                    .header(reqwest::header::ACCEPT_ENCODING, "identity");
                 if let Some(range) = range {
                     req = req.header(reqwest::header::RANGE, range.header());
                 }
@@ -306,8 +320,8 @@ impl Storage {
                     None
                 };
                 let len = match &part {
-                    Some((range, _)) => Some(range.end - range.start),
-                    None => res.content_length(),
+                    Some((range, _)) => range.end - range.start,
+                    None => res.content_length().unwrap_or(size),
                 };
                 let body = Body::new(reqwest::Body::from(res));
                 Ok(Opened::Found(ObjectStream::new(None, body, len, part)))
@@ -457,12 +471,7 @@ impl Storage {
 }
 
 impl ObjectStream {
-    fn new(
-        first: Option<Bytes>,
-        rest: Body,
-        len: Option<u64>,
-        part: Option<(Range<u64>, u64)>,
-    ) -> Self {
+    fn new(first: Option<Bytes>, rest: Body, len: u64, part: Option<(Range<u64>, u64)>) -> Self {
         let body = Body::from_stream(ExactLen {
             first,
             rest: rest.into_data_stream(),
@@ -477,7 +486,7 @@ impl ObjectStream {
 struct ExactLen {
     first: Option<Bytes>,
     rest: BodyDataStream,
-    left: Option<u64>,
+    left: u64,
 }
 
 impl Stream for ExactLen {
@@ -489,22 +498,17 @@ impl Stream for ExactLen {
             None => ready!(Pin::new(&mut self.rest).poll_next(cx)),
         };
         Poll::Ready(match next {
-            Some(Ok(bytes)) => match self.left {
-                None => Some(Ok(bytes)),
-                Some(left) => match left.checked_sub(bytes.len() as u64) {
-                    Some(left) => {
-                        self.left = Some(left);
-                        Some(Ok(bytes))
-                    }
-                    None => Some(Err("stored object is longer than announced".into())),
-                },
+            Some(Ok(bytes)) => match self.left.checked_sub(bytes.len() as u64) {
+                Some(left) => {
+                    self.left = left;
+                    Some(Ok(bytes))
+                }
+                None => Some(Err("stored object is longer than announced".into())),
             },
             Some(Err(e)) => Some(Err(e.into())),
             None => match self.left {
-                Some(left) if left > 0 => {
-                    Some(Err(format!("stored object ended {left} bytes early").into()))
-                }
-                _ => None,
+                0 => None,
+                left => Some(Err(format!("stored object ended {left} bytes early").into())),
             },
         })
     }
@@ -577,12 +581,7 @@ fn open_local(path: &Path, range: Option<ByteRange>) -> std::io::Result<Opened> 
         reading: None,
     });
     let first = (!first.is_empty()).then_some(first);
-    Ok(Opened::Found(ObjectStream::new(
-        first,
-        rest,
-        Some(len),
-        part,
-    )))
+    Ok(Opened::Found(ObjectStream::new(first, rest, len, part)))
 }
 
 /// `bytes 0-9/100` as `(0..10, 100)`.

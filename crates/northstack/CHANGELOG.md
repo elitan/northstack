@@ -59,6 +59,16 @@ version's section (`python3 scripts/release.py`).
   1,000 backups in S3, check that you got the newest one. The next backup
   deletes the old ones beyond `BACKUP_KEEP` that were missed before.
 
+- Stalled downloads can't block other requests to S3. In an app that turns on
+  `reqwest`'s `http2` feature (it's on by default), a storage server that
+  speaks HTTP/2 got all requests over one connection, and three clients that
+  stopped reading a large file were enough to hang the rest. S3 requests now
+  always use HTTP/1.1. A download is also checked against the file's recorded
+  size when the S3 server doesn't send a `Content-Length`, so one that was cut
+  off fails instead of looking complete.
+
+  **Upgrade:** nothing to do.
+
 - The embedded frontend is gzipped once per file instead of on every request,
   and served from the binary without copying. Responses now have a
   `Content-Length`, and an `ETag`, so `index.html` and other files outside
