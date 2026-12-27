@@ -21,7 +21,7 @@ const FILES = {
     export default function Layout({ children }: LayoutProps) {
       useRealtime();
       me.useQuery(null);
-      return <main><a href="/">to home</a> <a href="/a">to a</a> <a href="/b">to b</a> <a href="/c">to c</a> {children}</main>;
+      return <main><a href="/">to home</a> <a href="/a">to a</a> <a href="/b">to b</a> <a href="/c">to c</a> <a href="/d">to d</a> {children}</main>;
     }`,
   "app/page.tsx": `
     import { Actions } from "./actions";
@@ -32,7 +32,7 @@ const FILES = {
     import type { PageProps } from "northstack";
     import { Actions } from "../actions";
     export default ({ searchParams }: PageProps) => <><h1>Login</h1><Actions next={searchParams.next} /></>;`,
-  // Pages behind a login: a and b in a layout that loads data, c without one.
+  // Pages behind a login: a and b in a layout that loads data, c and d without one.
   "app/(in)/layout.tsx": `
     import type { LayoutProps } from "northstack";
     import { query } from "../../northstack/react";
@@ -67,6 +67,16 @@ const FILES = {
       ];
     }),
   ),
+  // Two queries at once: "d: ann@1" if both are Ann's, "d: ann@1 and bob@1" if they're mixed.
+  "app/d/page.tsx": `
+    import { useQueries } from "northstack";
+    import { query } from "../../northstack/react";
+    import { Actions } from "../actions";
+    const [d1, d2] = ["test.d1", "test.d2"].map((name) => query(name as never) as any);
+    export default () => {
+      const who = useQueries(d1.query(null), d2.query(null));
+      return <><h1>d: {[...new Set(who)].join(" and ")}</h1><Actions /></>;
+    };`,
   // A button per mutation, once with useMutation and once with call. \`next\` in
   // the page's localStorage is where to go afterwards.
   "app/actions.tsx": `
@@ -222,7 +232,17 @@ async function showsNothingOld(page: Page, server: Server) {
   await expect(page.getByText("ann@1").filter({ visible: true })).toHaveCount(0);
 }
 
-for (const path of ["/a", "/c"]) {
+/** Answer one query, and let the page do what follows from it. */
+async function answerAndSettle(page: Page, held: Server["held"][number]) {
+  const arrived = page.waitForResponse(`**/rpc/${held.name}`);
+  await held.answer();
+  await (await arrived).finished();
+  await page.evaluate(async () => {
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setTimeout(resolve));
+  });
+}
+
+for (const path of ["/a", "/c", "/d"]) {
   test(`${path}: logging in leads back to the page that asked for it`, async ({ page, server }) => {
     await page.goto(path);
     await expect(heading(page, "Login")).toBeVisible();
@@ -337,20 +357,66 @@ test("an answer to the previous user that comes late is dropped", async ({ page,
   await expect(heading(page, "a: bob@1")).toBeVisible();
 });
 
-test("a page still loading when the user changes loads as the new user", async ({ page, server }) => {
+test("useQueries: answers to the previous user that come late are dropped", async ({ page, server }) => {
   server.user = "ann";
-  await page.goto("/");
+  await page.goto("/d");
+  await expect(heading(page, "d: ann@1")).toBeVisible();
   server.hold = true;
-  await go(page, "c");
-  await expect.poll(() => server.held.map((h) => h.who)).toEqual(["ann@1"]);
-  // Another tab logs in as Bob.
-  const other = await page.context().newPage();
-  await other.goto("/");
-  await press(other, "auth.login");
-  await expect.poll(() => server.held.map((h) => h.who)).toEqual(["ann@1", "bob@1"]);
-  await server.release();
-  await expect(heading(page, "c: bob@1")).toBeVisible();
+  await page.evaluate(() => {
+    streams.at(-1)!.dispatchEvent(new MessageEvent("invalidate", { data: `{"keys":["test"]}` }));
+  });
+  await expect.poll(() => server.held.map((h) => h.who)).toEqual(["ann@1", "ann@1"]);
+  await press(page, "auth.login");
+  await showsNothingOld(page, server);
+  await expect.poll(() => server.held.map((h) => h.who)).toEqual(["ann@1", "ann@1", "bob@1", "bob@1"]);
+  // Ann's first answer comes before Bob's, her second one after.
+  const [first, second] = server.held;
+  await answerAndSettle(page, first!);
+  await expect(page.getByText("ann@1").filter({ visible: true })).toHaveCount(0);
+  await server.release("bob@1");
+  await expect(heading(page, "d: bob@1")).toBeVisible();
+  await answerAndSettle(page, second!);
+  await expect(heading(page, "d: bob@1")).toBeVisible();
+  await go(page, "home");
+  await expect(heading(page, "Home")).toBeVisible();
+  await go(page, "d");
+  await expect(heading(page, "d: bob@1")).toBeVisible();
 });
+
+test("useQueries: a 401 doesn't come back after the login", async ({ page, server }) => {
+  server.hold = true;
+  await page.goto("/d");
+  await expect.poll(() => server.held.map((h) => h.name).sort()).toEqual(["test.d1", "test.d2"]);
+  // One 401 is enough for the login page; the other one is still on its way after the login.
+  const [first, second] = server.held;
+  await first!.answer();
+  await expect(heading(page, "Login")).toBeVisible();
+  await press(page, "auth.login");
+  await expect(page).toHaveURL("/d");
+  await expect.poll(() => server.held.filter((h) => h.who === "bob@1").length).toBe(2);
+  await answerAndSettle(page, second!);
+  await expect(page).toHaveURL("/d");
+  await server.release("bob@1");
+  await expect(heading(page, "d: bob@1")).toBeVisible();
+});
+
+for (const path of ["c", "d"]) {
+  test(`${path}: a page still loading when the user changes loads as the new user`, async ({ page, server }) => {
+    const all = (who: string) => (path === "d" ? [who, who] : [who]); // d has two queries
+    server.user = "ann";
+    await page.goto("/");
+    server.hold = true;
+    await go(page, path);
+    await expect.poll(() => server.held.map((h) => h.who)).toEqual(all("ann@1"));
+    // Another tab logs in as Bob.
+    const other = await page.context().newPage();
+    await other.goto("/");
+    await press(other, "auth.login");
+    await expect.poll(() => server.held.map((h) => h.who)).toEqual([...all("ann@1"), ...all("bob@1")]);
+    await server.release();
+    await expect(heading(page, `${path}: bob@1`)).toBeVisible();
+  });
+}
 
 test("back after a switch shows nothing old", async ({ page, server }) => {
   await annOnA(page, server);
@@ -455,10 +521,12 @@ test("removing somebody else keeps the page", async ({ page, server }) => {
   await expect(heading(page, "a: ann@1")).toBeVisible();
 });
 
-// In a, the layout's query fails as well; c only has its own.
-for (const path of ["a", "c"]) {
+// In a, the layout's query fails as well; c only has its own; d has two.
+for (const path of ["a", "c", "d"]) {
+  const queries = path === "d" ? 2 : 1;
   // The requests one visit makes: only errors that may go away are tried again, twice.
-  for (const [fails, requests] of [[500, 3], ["dropped", 3], [404, 1]] as const) {
+  for (const [fails, tries] of [[500, 3], ["dropped", 3], [404, 1]] as const) {
+    const requests = tries * queries;
     test(`${path}: after a failed load (${fails}) the next visit asks again, and nothing before it`, async ({ page, server }) => {
       server.user = "ann";
       await page.clock.install(); // retries of a 500 wait on the clock
@@ -525,7 +593,7 @@ for (const path of ["a", "c"]) {
     await go(page, path);
     await expect(heading(page, "Login")).toBeVisible();
     await expect(page).toHaveURL(`/login?next=%2F${path}`);
-    expect(server.queries).toHaveLength(1);
+    expect(server.queries).toHaveLength(queries);
     expect(await page.evaluate(() => localStorage.redirects)).toBe("1");
     await page.goBack();
     await expect(heading(page, "Home")).toBeVisible();
