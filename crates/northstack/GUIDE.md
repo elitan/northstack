@@ -255,6 +255,9 @@ CREATE TABLE projects ( -- A project owned by a team.
     status     TEXT      NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
     created_at TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f+00:00'))
 );
+
+-- projects.list: newest first; id breaks ties.
+CREATE INDEX projects_list ON projects (created_at DESC, id DESC);
 ```
 
 `just check` now generates `pub struct Project` and `pub enum ProjectStatus`
@@ -327,7 +330,8 @@ pub async fn insert<'e>(
 pub async fn list(db: &SqlitePool) -> sqlx::Result<Vec<Project>> {
     sqlx::query_as!(
         Project,
-        "SELECT id, name, status, created_at FROM projects ORDER BY created_at DESC"
+        "SELECT id, name, status, created_at
+         FROM projects ORDER BY created_at DESC, id DESC"
     )
     .fetch_all(db)
     .await
@@ -559,12 +563,39 @@ pub async fn delete(ctx: Ctx<AppState>, input: ProjectId) -> RpcResult<()> {
 }
 ```
 
-- Tenant-scoped tables add `org_id UUID NOT NULL REFERENCES northstack_orgs(id) ON DELETE CASCADE`.
-  For user-owned data without orgs, reference `northstack_users(id)` and use
-  `ctx.require_user()?`.
+- Tenant-scoped tables add `org_id UUID NOT NULL REFERENCES northstack_orgs(id) ON DELETE CASCADE`
+  and an index that starts with `org_id`, followed by the `ORDER BY` columns of
+  the list:
+
+```sql
+CREATE INDEX projects_list ON projects (org_id, created_at DESC, id DESC);
+-- SELECT ... FROM projects WHERE org_id = $1 ORDER BY created_at DESC, id DESC
+```
+
+  Without `org_id` first, a list reads other organizations' rows too, and
+  deleting an organization reads the whole table. For user-owned data without
+  orgs, reference `northstack_users(id)`, start the index with `user_id` and
+  use `ctx.require_user()?`.
 - On the frontend, if a `/login` page exists (`app/login/page.tsx`), any query
   returning `UNAUTHORIZED` redirects to `/login?next=<current>`. Protect a
   section with a nested `layout.tsx` that checks `api.auth.me.useQuery(null)`.
+- When the user or active organization changes (login, signup, logout, password
+  reset, creating, switching, joining or leaving an organization), the frontend
+  forgets everything it had loaded before `onSuccess` runs. The page on screen
+  shows `loading.tsx` and loads again, also in the browser's other tabs. **With
+  your own login instead of the built-in one,** do the same with
+  `sessionChanged()` from `"northstack"`, after every login, logout or switch and
+  before you navigate:
+
+```tsx
+const login = api.account.login.useMutation({
+  onSuccess: () => {
+    sessionChanged();
+    navigate(searchParams.next ?? "/");
+  },
+});
+```
+
 - In integration tests, `testing::Client` keeps a cookie jar automatically, so
   calling `client.call("auth.signup", ...)` authenticates subsequent requests.
 
@@ -602,7 +633,9 @@ App::new().files(Files::from_env()) // local disk in dev, S3/R2 when S3_BUCKET i
 ```
 
 - **Database:** reference uploaded files with a normal foreign key column:
-  `avatar_file_id UUID REFERENCES northstack_files(id) ON DELETE SET NULL`.
+  `avatar_file_id UUID REFERENCES northstack_files(id) ON DELETE SET NULL`, and
+  index it: `CREATE INDEX profiles_avatar_file_id ON profiles (avatar_file_id)`.
+  Without the index, each deleted file reads the whole table.
 - **Frontend:** use the helpers exported from `"northstack"`:
 
 ```tsx
@@ -977,13 +1010,25 @@ CREATE TABLE people ( -- Someone with an account. @name(Person)
   the column (`Uuid` for a `UUID` column, not its string).
 - Enums sort as text. To sort by meaning, use `ORDER BY CASE status WHEN 'high'
   THEN 2 ... END`.
-- **Every list needs an index that matches its `ORDER BY`**, or SQLite copies
-  and sorts the whole table on each request (with 1,000 rows, a 200-row list
-  went from 0.6 ms to 0.04 ms with the index). An index can hold the same
+- **Every list needs an index: first the columns it filters by with `=`, then
+  its `ORDER BY` columns**, in the same order and direction. For
+  `WHERE org_id = $1 ORDER BY created_at DESC, id DESC` that is
+  `(org_id, created_at DESC, id DESC)`. Without an index SQLite copies and
+  sorts the whole table on each request (with 1,000 rows, a 200-row list went
+  from 0.6 ms to 0.04 ms). With only the `ORDER BY` columns it walks through
+  every organization's rows to find the few it needs, which is slowest for the
+  smallest organizations. An index can hold the same
   expression: `CREATE INDEX notes_list ON notes ((CASE priority WHEN 'high'
   THEN 2 ... END) DESC, created_at DESC, id DESC)` (example:
   `server/migrations/20261108000001_notes.sql`). Check with `EXPLAIN QUERY
-  PLAN`: "USE TEMP B-TREE FOR ORDER BY" means a sort.
+  PLAN`: "USE TEMP B-TREE FOR ORDER BY" means a sort, and a filtered list should
+  say `SEARCH`, not `SCAN`.
+- **Index every foreign key column** (an index that starts with it is enough).
+  Deleting a row looks for the rows that reference it, and without an index
+  that reads the whole table while all other writes wait. `just check` warns
+  about foreign keys with an `ON DELETE` action, or to a `northstack_` table,
+  that have no index, and prints the one to add. It doesn't warn about other
+  references, because small lookup tables don't need one.
 - End an `ORDER BY` on a unique column (`created_at DESC, id DESC`). Rows
   written in the same millisecond have equal times, and without a tiebreaker
   their order is arbitrary.

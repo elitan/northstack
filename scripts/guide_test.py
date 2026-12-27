@@ -159,6 +159,8 @@ def main() -> None:
     if code or "all checks passed" not in out:
         fail("just check in a new app", out,
              "A freshly created app doesn't pass `just check`. Fix the template or the CLI.", tmp)
+    if "warning:" in out:
+        fail("just check in a new app", out, "The example app must pass `just check` without warnings.", tmp)
     code, out = sh("git status --porcelain", app, env)
     if code or out.strip():
         fail("clean tree after just check", out,
@@ -204,6 +206,8 @@ def main() -> None:
             fail(label, out,
                  "The guide's walkthrough doesn't work as written. Update GUIDE.md (or fix the "
                  "framework) so this step succeeds, then run this test again.", tmp)
+        if "warning:" in out:
+            fail(label, out, "The guide's walkthrough must not give warnings. Fix GUIDE.md.", tmp)
         ok(label[:60], t0)
 
     shutil.rmtree(tmp, ignore_errors=True)

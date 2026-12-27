@@ -447,6 +447,11 @@ async fn gen_db(
             println!("updated {}", path.display());
         }
     }
+    // Last, and not an error: `check.sh` shows everything from the first
+    // `warning:` line on.
+    for warning in schema.unindexed_foreign_keys() {
+        println!("warning: {warning}");
+    }
     Ok(0)
 }
 
@@ -465,6 +470,7 @@ fn is_framework_file(path: &str) -> bool {
         ".github/workflows/release.yml",
         "web/e2e/realtime-reconnect.spec.ts",
         "web/e2e/realtime.spec.ts",
+        "web/e2e/session.spec.ts",
     ];
     DIRS.iter().any(|d| path.starts_with(d)) || FILES.contains(&path)
 }
@@ -1058,6 +1064,7 @@ lto = "thin"
             ".github/workflows/release.yml",
             "web/e2e/realtime-reconnect.spec.ts",
             "web/e2e/realtime.spec.ts",
+            "web/e2e/session.spec.ts",
         ] {
             assert!(is_framework_file(f), "{f}");
         }

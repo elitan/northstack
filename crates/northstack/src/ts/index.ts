@@ -9,7 +9,7 @@ export {
   uploadFile,
   type UploadedFile,
 } from "./client";
-export { isRpcError, refresh } from "./react";
+export { isRpcError, refresh, sessionChanged } from "./react";
 export {
   useRealtime,
   type RealtimeEvent,
