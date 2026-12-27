@@ -97,7 +97,11 @@ version's section (`python3 scripts/release.py`).
   finished. Now, per query, a change is fetched at once, changes that arrive
   close together share a refetch (at most one starts every 250 ms), and a
   refetch in flight isn't cancelled for a new change (unless it hangs for 10 s)
-  but followed by one more, so the page ends with the final data.
+  but followed by one more, so the page ends with the final data. Hidden tabs
+  keep refetching too, but browsers may delay it. In our tests a hidden Firefox
+  tab with a change every 200 ms refetched about once a second, and hidden
+  Chromium tabs with a change every 2 s skipped some, with gaps of up to 50 s on
+  a busy machine. A tab that is shown again fetches at once what it's missing.
 
   **Upgrade:** nothing to do.
 
