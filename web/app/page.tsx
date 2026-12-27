@@ -9,17 +9,20 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { pollWhile, uncounted } from "./components/poll";
 import { PrioritySelect } from "./components/priority";
 
 export default function NotesPage({ searchParams }: PageProps) {
   const status = searchParams.status;
-  // Both load at once. Word counts are filled in by a background job: poll until they arrive.
+  // Both load at once. Word counts are filled in by a background job: poll for a while.
   const [{ notes }, stats] = useQueries(
     api.notes.list.query(
       { search: searchParams.q, done: status === undefined ? undefined : status === "done" },
-      { refetchInterval: (data) => (data?.notes.some((n) => n.wordCount === null) ? 250 : false) },
+      { refetchInterval: (data) => pollWhile("list", uncounted(data?.notes)) },
     ),
-    api.notes.stats.query(null, { refetchInterval: (data) => (data?.uncounted ? 250 : false) }),
+    api.notes.stats.query(null, {
+      refetchInterval: (data) => pollWhile("stats", data?.uncounted ? `${data.uncounted} of ${data.total}` : ""),
+    }),
   );
 
   return (
@@ -61,7 +64,7 @@ export default function NotesPage({ searchParams }: PageProps) {
                 </Badge>
               )}
               <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                {note.wordCount === null ? "counting…" : `${note.wordCount} words`}
+                {note.wordCount === null ? "not counted yet" : `${note.wordCount} words`}
               </span>
             </li>
           ))}
