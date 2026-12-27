@@ -912,6 +912,18 @@ const [project, tasks] = useQueries(
 );
 ```
 
+A component that appears later and loads its own data (a panel or a tab that the
+user opens) also waits as part of the page: `loading.tsx` replaces the whole
+page until the data is there, and the page loses its scroll position. Open it in
+a transition to keep the page on screen until the component is ready:
+
+```tsx
+import { startTransition } from "react";
+
+<Button onClick={() => startTransition(() => setOpen(true))}>History</Button>
+{open && <History id={params.id} />} {/* calls useQuery */}
+```
+
 To leave a page after a mutation (e.g. after a delete), navigate in
 `useMutation({ onSuccess })`: it runs before the refetch, so the deleted item
 isn't fetched again.

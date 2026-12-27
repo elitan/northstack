@@ -25,7 +25,7 @@ import React, {
   useState,
 } from "react";
 import { RpcClientError } from "./client";
-import { forgetFailedQueries, isStartingOver, queryClient } from "./react";
+import { announce, forgetFailedQueries, isStartingOver, queryClient, setArrivalHandler } from "./react";
 
 type Comp = React.ComponentType<any>;
 type PageModule = { default: Comp };
@@ -57,7 +57,7 @@ const failedPages = new Set<Lazy>();
 function importPage(page: Lazy): Promise<PageModule> {
   let module = pageModules.get(page);
   if (!module) {
-    module = page();
+    module = announce(page());
     module.catch(() => failedPages.add(page));
     pageModules.set(page, module);
   }
@@ -226,6 +226,8 @@ type BoundaryState = { error: unknown; pathname: string };
 class Boundary extends Component<BoundaryProps, BoundaryState> {
   state: BoundaryState = { error: null, pathname: this.props.pathname };
   onScreen = { current: false };
+  // Not while the user is leaving: that would interrupt React's work on the next page.
+  tryAgain = () => void (this.props.pathname === location.pathname && this.forceUpdate());
   static getDerivedStateFromError(error: unknown) {
     return { error };
   }
@@ -240,7 +242,8 @@ class Boundary extends Component<BoundaryProps, BoundaryState> {
     if (error === null) {
       const { hold, onWait } = this.props;
       const fallback = hold ? <Fallback onScreen={this.onScreen} hold={hold} /> : <LayoutsFallback onWait={onWait} />;
-      return <Suspense fallback={fallback}>{this.props.children}</Suspense>;
+      const shown = <>{fallback}<Waiting tryAgain={this.tryAgain} /></>;
+      return <Suspense fallback={shown}>{this.props.children}</Suspense>;
     }
     if (isNotFound(error)) return <NotFoundPage />;
     if (isUnauthorized(error) && hasLoginRoute && this.props.pathname !== "/login") {
@@ -253,6 +256,27 @@ class Boundary extends Component<BoundaryProps, BoundaryState> {
     };
     return <ErrorPage error={error instanceof Error ? error : new Error(String(error))} retry={retry} />;
   }
+}
+
+// React holds content back until 300 ms after a fallback appeared, but only when
+// it tries again by itself because a promise resolved. An ordinary update isn't
+// held. So the boundaries that show loading.tsx update when something arrives.
+const waiting = new Set<() => void>();
+let arrivals = 0;
+setArrivalHandler(() => {
+  arrivals++;
+  waiting.forEach((tryAgain) => tryAgain());
+});
+
+/** On screen together with loading.tsx. */
+function Waiting({ tryAgain }: { tryAgain: () => void }) {
+  const before = arrivals;
+  useLayoutEffect(() => {
+    waiting.add(tryAgain);
+    if (arrivals !== before) tryAgain(); // it arrived while React was rendering
+    return () => void waiting.delete(tryAgain);
+  }, [tryAgain]);
+  return null;
 }
 
 const forever = new Promise<never>(() => {});
