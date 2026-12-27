@@ -150,6 +150,16 @@ version's section (`python3 scripts/release.py`).
 
   **Upgrade:** nothing to do.
 
+- Uploads and backups to S3 no longer block other requests while the file is
+  hashed for the signature: from 64 KB that happens on a blocking thread instead
+  of a runtime thread. On a server with one core, a 25 MB upload could stop
+  every other request for 0.1 s or more, and a backup for as long as it took to
+  hash the whole database. Files uploaded through `POST /files` and backups are
+  also no longer copied in memory before they are stored, so a backup needs
+  about half as much.
+
+  **Upgrade:** nothing to do.
+
 ## 0.4.0
 
 - Built-in realtime server push via Server-Sent Events (`App::realtime(Realtime::new())`):

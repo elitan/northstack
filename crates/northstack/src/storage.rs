@@ -42,6 +42,10 @@ const SMALL_FILE: u64 = 1024 * 1024;
 /// Read size for larger local files, and so the memory one download needs.
 const CHUNK: u64 = 256 * 1024;
 
+/// Uploads from this size are hashed (for the S3 signature) on a blocking
+/// thread. Handing one over costs about 10 µs; hashing 64 KB takes up to 260 µs.
+const BIG_UPLOAD: usize = 64 * 1024;
+
 /// Configuration for an S3-compatible bucket (AWS S3, R2, Tigris, MinIO, ...).
 #[derive(Debug, Clone)]
 pub struct S3Config {
@@ -177,6 +181,17 @@ impl Storage {
 
     /// Upload or overwrite an object at `key`.
     pub async fn put(&self, key: &str, bytes: &[u8], content_type: &str) -> anyhow::Result<()> {
+        self.put_bytes(key, Bytes::copy_from_slice(bytes), content_type)
+            .await
+    }
+
+    /// Like [`Storage::put`], without copying the data.
+    pub(crate) async fn put_bytes(
+        &self,
+        key: &str,
+        bytes: Bytes,
+        content_type: &str,
+    ) -> anyhow::Result<()> {
         validate_key(key)?;
         match &self.backend {
             Backend::Local(root) => {
@@ -191,13 +206,15 @@ impl Storage {
             }
             Backend::S3 { cfg, http } => {
                 let full_key = prefixed_key(&cfg.prefix, key);
-                let (url, headers) =
-                    sign_s3_request(cfg, &Method::PUT, &full_key, &[], bytes, Some(content_type))?;
+                let hash = payload_hash(&bytes).await?;
+                let (url, mut headers) =
+                    sign_s3_request_at(cfg, &Method::PUT, &full_key, &[], &hash, Utc::now())?;
+                headers.insert(reqwest::header::CONTENT_TYPE, content_type.parse()?);
                 let res = http
                     .put(&url)
                     .timeout(S3_TIMEOUT)
                     .headers(headers)
-                    .body(bytes.to_vec())
+                    .body(bytes)
                     .send()
                     .await
                     .with_context(|| format!("S3 PUT {key}"))?;
@@ -233,7 +250,7 @@ impl Storage {
             }
             Backend::S3 { cfg, http } => {
                 let full_key = prefixed_key(&cfg.prefix, key);
-                let (url, headers) = sign_s3_request(cfg, &Method::GET, &full_key, &[], &[], None)?;
+                let (url, headers) = sign_s3_request(cfg, &Method::GET, &full_key, &[])?;
                 let res = http
                     .get(&url)
                     .timeout(S3_TIMEOUT)
@@ -277,7 +294,7 @@ impl Storage {
             }
             Backend::S3 { cfg, http } => {
                 let full_key = prefixed_key(&cfg.prefix, key);
-                let (url, headers) = sign_s3_request(cfg, &Method::GET, &full_key, &[], &[], None)?;
+                let (url, headers) = sign_s3_request(cfg, &Method::GET, &full_key, &[])?;
                 let mut req = http.get(&url).headers(headers);
                 if let Some(range) = range {
                     req = req.header(reqwest::header::RANGE, range.header());
@@ -329,8 +346,7 @@ impl Storage {
             }
             Backend::S3 { cfg, http } => {
                 let full_key = prefixed_key(&cfg.prefix, key);
-                let (url, headers) =
-                    sign_s3_request(cfg, &Method::DELETE, &full_key, &[], &[], None)?;
+                let (url, headers) = sign_s3_request(cfg, &Method::DELETE, &full_key, &[])?;
                 let res = http
                     .delete(&url)
                     .timeout(S3_TIMEOUT)
@@ -355,8 +371,7 @@ impl Storage {
             Backend::Local(root) => Ok(tokio::fs::try_exists(root.join(key)).await?),
             Backend::S3 { cfg, http } => {
                 let full_key = prefixed_key(&cfg.prefix, key);
-                let (url, headers) =
-                    sign_s3_request(cfg, &Method::HEAD, &full_key, &[], &[], None)?;
+                let (url, headers) = sign_s3_request(cfg, &Method::HEAD, &full_key, &[])?;
                 let res = http
                     .head(&url)
                     .timeout(S3_TIMEOUT)
@@ -402,7 +417,7 @@ impl Storage {
                     if let Some(token) = &next_page {
                         query.push(("continuation-token", token.clone()));
                     }
-                    let (url, headers) = sign_s3_request(cfg, &Method::GET, "", &query, &[], None)?;
+                    let (url, headers) = sign_s3_request(cfg, &Method::GET, "", &query)?;
                     let res = http
                         .get(&url)
                         .timeout(S3_TIMEOUT)
@@ -686,24 +701,23 @@ fn list_local(root: &Path, prefix: &str) -> anyhow::Result<Vec<ObjectMeta>> {
 
 // --- AWS Signature Version 4 -------------------------------------------------
 
+/// Sign a request without a body.
 fn sign_s3_request(
     cfg: &S3Config,
     method: &Method,
     key: &str,
     query: &[(&str, String)],
-    body: &[u8],
-    content_type: Option<&str>,
 ) -> anyhow::Result<(String, reqwest::header::HeaderMap)> {
-    sign_s3_request_at(cfg, method, key, query, body, content_type, Utc::now())
+    sign_s3_request_at(cfg, method, key, query, &hex_sha256(b""), Utc::now())
 }
 
+/// `payload_hash` is the body's SHA-256 in hex.
 fn sign_s3_request_at(
     cfg: &S3Config,
     method: &Method,
     key: &str,
     query: &[(&str, String)],
-    body: &[u8],
-    content_type: Option<&str>,
+    payload_hash: &str,
     now: DateTime<Utc>,
 ) -> anyhow::Result<(String, reqwest::header::HeaderMap)> {
     let endpoint = cfg.endpoint.trim_end_matches('/');
@@ -718,7 +732,6 @@ fn sign_s3_request_at(
 
     let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
     let date_stamp = now.format("%Y%m%d").to_string();
-    let payload_hash = hex_sha256(body);
 
     let canonical_headers =
         format!("host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n");
@@ -745,9 +758,6 @@ fn sign_s3_request_at(
     headers.insert("x-amz-date", amz_date.parse()?);
     headers.insert("x-amz-content-sha256", payload_hash.parse()?);
     headers.insert(reqwest::header::AUTHORIZATION, auth.parse()?);
-    if let Some(ct) = content_type {
-        headers.insert(reqwest::header::CONTENT_TYPE, ct.parse()?);
-    }
     Ok((url, headers))
 }
 
@@ -799,6 +809,17 @@ fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
     let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts any key size");
     mac.update(data);
     mac.finalize().into_bytes().to_vec()
+}
+
+/// The SHA-256 of an upload in hex. A big one takes long (4 ms per MB on ARM)
+/// and would hold a runtime thread, and every request waiting for it. Not
+/// `cpu::spawn`: there, uploads would wait for the app's long-running work.
+async fn payload_hash(body: &Bytes) -> anyhow::Result<String> {
+    if body.len() < BIG_UPLOAD {
+        return Ok(hex_sha256(body));
+    }
+    let body = body.clone(); // a reference, not the data
+    Ok(tokio::task::spawn_blocking(move || hex_sha256(&body)).await?)
 }
 
 fn hex_sha256(data: &[u8]) -> String {
@@ -975,6 +996,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A big upload is hashed on a blocking thread (the only one is busy here,
+    /// so it has to wait while the runtime goes on), a small one in place.
+    #[test]
+    fn big_uploads_are_hashed_off_the_runtime_threads() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (release, busy) = std::sync::mpsc::channel::<()>();
+            let blocker = tokio::task::spawn_blocking(move || busy.recv());
+            let mut cx = TaskContext::from_waker(std::task::Waker::noop());
+
+            let small = Bytes::from(vec![7; BIG_UPLOAD - 1]);
+            let hash = std::pin::pin!(payload_hash(&small)).poll(&mut cx);
+            assert!(matches!(hash, Poll::Ready(Ok(h)) if h == hex_sha256(&small)));
+
+            let big = Bytes::from(vec![7; BIG_UPLOAD]);
+            let mut hash = std::pin::pin!(payload_hash(&big));
+            assert!(hash.as_mut().poll(&mut cx).is_pending());
+            release.send(()).unwrap();
+            assert_eq!(hash.await.unwrap(), hex_sha256(&big));
+            blocker.await.unwrap().unwrap();
+        });
+    }
+
     #[test]
     fn sigv4_produces_deterministic_signature() {
         let cfg = S3Config {
@@ -991,8 +1038,7 @@ mod tests {
             &Method::GET,
             "dir/hello world.txt",
             &[],
-            &[],
-            None,
+            &hex_sha256(b""),
             ts,
         )
         .unwrap();

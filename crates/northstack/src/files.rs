@@ -25,7 +25,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 
 use axum::Json;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::header::{
     ACCEPT_ENCODING, ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH,
@@ -120,11 +120,25 @@ pub async fn put(
     content_type: &str,
     opts: PutFileOptions,
 ) -> anyhow::Result<FileRecord> {
+    let bytes = Bytes::copy_from_slice(bytes);
+    put_bytes(pool, storage, bytes, filename, content_type, opts).await
+}
+
+/// Like [`put`], without copying the data.
+async fn put_bytes(
+    pool: &SqlitePool,
+    storage: &Storage,
+    bytes: Bytes,
+    filename: &str,
+    content_type: &str,
+    opts: PutFileOptions,
+) -> anyhow::Result<FileRecord> {
+    let size = bytes.len() as i64;
     let id = Uuid::now_v7();
     let key = id.to_string();
     let filename = sanitize_filename(filename);
     let content_type = sanitize_content_type(content_type);
-    storage.put(&key, bytes, &content_type).await?;
+    storage.put_bytes(&key, bytes, &content_type).await?;
 
     let row = sqlx::query_as::<_, FileRecord>(
         "INSERT INTO northstack_files (id, filename, content_type, size_bytes, public, uploaded_by, org_id)
@@ -134,7 +148,7 @@ pub async fn put(
     .bind(id)
     .bind(&filename)
     .bind(&content_type)
-    .bind(bytes.len() as i64)
+    .bind(size)
     .bind(opts.public)
     .bind(opts.uploaded_by)
     .bind(opts.org_id)
@@ -264,10 +278,10 @@ async fn upload_http(
         org_id: org.map(|o| o.id),
     };
 
-    match put(
+    match put_bytes(
         &st.pool,
         &st.config.storage,
-        &bytes,
+        bytes,
         filename,
         content_type,
         opts,
