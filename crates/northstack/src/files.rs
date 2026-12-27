@@ -267,7 +267,7 @@ async fn upload_http(
 
     let bytes = match read_upload(&parts.headers, body, st.config.max_bytes).await {
         Ok(b) => b,
-        Err(response) => return response,
+        Err((status, error)) => return (status, Json(error)).into_response(),
     };
     if bytes.is_empty() {
         return RpcError::bad_request("uploaded file is empty").into_response();
@@ -303,7 +303,11 @@ async fn upload_http(
 /// Read an upload. It may take 30 s plus the time its size needs at
 /// [`MIN_UPLOAD_SPEED`]: with only the limit on silence, a client that sends a
 /// byte now and then could keep `max_bytes` in memory for good.
-async fn read_upload(headers: &HeaderMap, body: Body, max_bytes: usize) -> Result<Bytes, Response> {
+async fn read_upload(
+    headers: &HeaderMap,
+    body: Body,
+    max_bytes: usize,
+) -> Result<Bytes, (StatusCode, RpcError)> {
     let size = headers
         .get(CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok()?.parse().ok())
@@ -311,24 +315,26 @@ async fn read_upload(headers: &HeaderMap, body: Body, max_bytes: usize) -> Resul
         .min(max_bytes as u64);
     let limit = UPLOAD_SILENCE + Duration::from_secs(size / MIN_UPLOAD_SPEED);
     let body = Body::new(TimeoutBody::new(UPLOAD_SILENCE, body));
-    let too_slow = |message: String| {
-        let error = RpcError::bad_request(message);
-        Err((StatusCode::REQUEST_TIMEOUT, Json(error)).into_response())
-    };
-    match tokio::time::timeout(limit, axum::body::to_bytes(body, max_bytes)).await {
-        Ok(Ok(bytes)) => Ok(bytes),
-        Ok(Err(e)) if is_timeout(&e) => too_slow(format!(
-            "upload stopped: no data arrived for {} seconds",
-            UPLOAD_SILENCE.as_secs()
-        )),
-        Ok(Err(e)) => {
-            Err(RpcError::bad_request(format!("invalid upload body: {e}")).into_response())
-        }
-        Err(_) => too_slow(format!(
-            "upload too slow: not finished after {} seconds",
-            limit.as_secs()
-        )),
-    }
+    let (status, message) =
+        match tokio::time::timeout(limit, axum::body::to_bytes(body, max_bytes)).await {
+            Ok(Ok(bytes)) => return Ok(bytes),
+            Ok(Err(e)) if is_timeout(&e) => (
+                StatusCode::REQUEST_TIMEOUT,
+                format!(
+                    "upload stopped: no data arrived for {} seconds",
+                    UPLOAD_SILENCE.as_secs()
+                ),
+            ),
+            Ok(Err(e)) => (StatusCode::BAD_REQUEST, format!("invalid upload body: {e}")),
+            Err(_) => (
+                StatusCode::REQUEST_TIMEOUT,
+                format!(
+                    "upload too slow: not finished after {} seconds",
+                    limit.as_secs()
+                ),
+            ),
+        };
+    Err((status, RpcError::bad_request(message)))
 }
 
 /// Did [`TimeoutBody`] end the upload?
