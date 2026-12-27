@@ -138,6 +138,8 @@ class Server {
   hold = false;
   held: { name: string; who: string; answer: () => Promise<void> }[] = [];
   queries: string[] = [];
+  /** How many queries have failed because of `fails`. */
+  failed = 0;
   /** The app's files that were requested. */
   files: string[] = [];
 
@@ -164,10 +166,12 @@ class Server {
     }
     const who = this.user && `${this.user}@${this.org}`;
     this.queries.push(`${name} ${who}`);
-    if (this.fails === "dropped") return route.abort("connectionreset");
     if (this.fails) {
       const code = this.fails === 404 ? "NOT_FOUND" : "INTERNAL";
-      return route.fulfill({ status: this.fails, json: { code, message: "broken" } });
+      if (this.fails === "dropped") await route.abort("connectionreset");
+      else await route.fulfill({ status: this.fails, json: { code, message: "broken" } });
+      this.failed += 1;
+      return;
     }
     const answer = () => (who ? route.fulfill({ json: who }).catch(() => {}) : unauthorized());
     if (!this.hold) return answer();
@@ -551,13 +555,22 @@ for (const path of ["a", "c", "d"]) {
       server.fails = fails;
       await go(page, path);
       const error = heading(page, fails === 404 ? "Not found" : "Something went wrong");
+      // The error shows as soon as one query has failed for good; d's other one
+      // may still be at an earlier try. Wait for that, then for one too many.
+      const asked = async (count: number) => {
+        await expect(async () => {
+          await page.clock.runFor(10_000);
+          expect(server.failed).toBeGreaterThanOrEqual(count);
+        }).toPass();
+        await page.clock.runFor(60_000);
+        expect(server.queries).toHaveLength(count);
+      };
       await expect(async () => {
         await page.clock.runFor(10_000);
         await expect(error).toBeVisible({ timeout: 100 });
       }).toPass();
-      await page.clock.runFor(60_000);
+      await asked(requests);
       await expect(error).toBeVisible();
-      expect(server.queries).toHaveLength(requests);
 
       // Still broken on the second visit: again no more than one visit's requests.
       await page.goBack();
@@ -567,8 +580,7 @@ for (const path of ["a", "c", "d"]) {
         await page.clock.runFor(10_000);
         await expect(error).toBeVisible({ timeout: 100 });
       }).toPass();
-      await page.clock.runFor(60_000);
-      expect(server.queries).toHaveLength(2 * requests);
+      await asked(2 * requests);
 
       server.fails = null;
       await page.goBack();
