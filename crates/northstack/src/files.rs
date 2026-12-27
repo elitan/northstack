@@ -406,7 +406,12 @@ async fn download_http(
             })
             .and_then(|v| v.to_str().ok())
             .and_then(parse_range);
-        let obj = match st.config.storage.open(&key, range).await {
+        let obj = match st
+            .config
+            .storage
+            .open(&key, rec.size_bytes as u64, range)
+            .await
+        {
             Ok(Opened::Found(obj)) => obj,
             Ok(Opened::NotFound) => return RpcError::not_found("file not found").into_response(),
             Ok(Opened::RangeNotSatisfiable) => {
@@ -416,9 +421,7 @@ async fn download_http(
             }
             Err(e) => return RpcError::internal(e).into_response(),
         };
-        if let Some(len) = obj.len {
-            headers.insert(CONTENT_LENGTH, len.into());
-        }
+        headers.insert(CONTENT_LENGTH, obj.len.into());
         let mut status = StatusCode::OK;
         if let Some((part, total)) = obj.part {
             let v = format!("bytes {}-{}/{total}", part.start, part.end - 1);

@@ -110,3 +110,53 @@ test("a page whose code failed to load works on the next visit", async ({ page }
   await page.getByRole("link", { name: "About", exact: true }).click();
   await expect(about(page)).toBeVisible();
 });
+
+test("a double click on a link adds one history entry", async ({ page }) => {
+  await page.goto("/");
+  await expect(notes(page)).toBeVisible();
+  // Both clicks land before the page changes.
+  await page.getByRole("link", { name: "About", exact: true }).evaluate((a: HTMLElement) => {
+    a.click();
+    a.click();
+  });
+  await expect(about(page)).toBeVisible();
+  await page.goBack();
+  await expect(notes(page)).toBeVisible();
+});
+
+test("a page opens while the old one keeps updating", async ({ page, request }) => {
+  const created = await request.post("/rpc/notes.create", {
+    data: { title: `Busy ${Date.now()}`, body: "", priority: "normal" },
+  });
+  const note = await created.json();
+  // A list that takes a while to render.
+  await page.route(/\/rpc\/notes\.list/, (route) => {
+    const row = (i: number) => ({ ...note, wordCount: 0, id: i ? `${note.id}-${i}` : note.id });
+    return route.fulfill({ json: { notes: Array.from({ length: 1_000 }, (_, i) => row(i)) } });
+  });
+  await page.goto("/");
+  await page.getByRole("link", { name: note.title }).first().click();
+  await expect(page.getByRole("button", { name: "Delete" })).toBeVisible();
+
+  // Every change of the title makes React start over with the page it's rendering,
+  // for up to 5 seconds. Messages take turns with React's own, so none gets through.
+  const ms = await page.evaluate(async () => {
+    const title = document.querySelector<HTMLInputElement>("form input")!;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    const { port1, port2 } = new MessageChannel();
+    const start = performance.now();
+    document.querySelector<HTMLElement>("header a[href='/']")!.click();
+    return new Promise<number>((resolve) => {
+      let n = 0;
+      port1.onmessage = () => {
+        if (!title.isConnected) return resolve(performance.now() - start);
+        setValue.call(title, `title ${n++}`);
+        title.dispatchEvent(new Event("input", { bubbles: true }));
+        port2.postMessage(null);
+      };
+      port2.postMessage(null);
+    });
+  });
+  await expect(notes(page)).toBeVisible();
+  expect(ms).toBeLessThan(4_500);
+});

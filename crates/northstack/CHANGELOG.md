@@ -59,6 +59,16 @@ version's section (`python3 scripts/release.py`).
   1,000 backups in S3, check that you got the newest one. The next backup
   deletes the old ones beyond `BACKUP_KEEP` that were missed before.
 
+- Stalled downloads can't block other requests to S3. In an app that turns on
+  `reqwest`'s `http2` feature (it's on by default), a storage server that
+  speaks HTTP/2 got all requests over one connection, and three clients that
+  stopped reading a large file were enough to hang the rest. S3 requests now
+  always use HTTP/1.1. A download is also checked against the file's recorded
+  size when the S3 server doesn't send a `Content-Length`, so one that was cut
+  off fails instead of looking complete.
+
+  **Upgrade:** nothing to do.
+
 - The embedded frontend is gzipped once per file instead of on every request,
   and served from the binary without copying. Responses now have a
   `Content-Length`, and an `ETag`, so `index.html` and other files outside
@@ -74,7 +84,11 @@ version's section (`python3 scripts/release.py`).
   finished. Now, per query, a change is fetched at once, changes that arrive
   close together share a refetch (at most one starts every 250 ms), and a
   refetch in flight isn't cancelled for a new change (unless it hangs for 10 s)
-  but followed by one more, so the page ends with the final data.
+  but followed by one more, so the page ends with the final data. Hidden tabs
+  keep refetching too, but browsers may delay it. In our tests a hidden Firefox
+  tab with a change every 200 ms refetched about once a second, and hidden
+  Chromium tabs with a change every 2 s skipped some, with gaps of up to 50 s on
+  a busy machine. A tab that is shown again fetches at once what it's missing.
 
   **Upgrade:** nothing to do.
 
@@ -92,6 +106,12 @@ version's section (`python3 scripts/release.py`).
   the old page. In the example's `notes.spec.ts`, add
   `await expect(page.getByLabel("Title")).toHaveValue(title);` after
   `const url = page.url();`. Nothing else to do.
+
+- A double click on a link adds one entry to the browser's history, not two, so
+  "back" leaves the page with one press. The same goes for `navigate` to the
+  current URL.
+
+  **Upgrade:** nothing to do.
 
 - A page whose code failed to load (a dropped connection) loads again on "Try
   again" or the next visit. Before, it stayed broken until a full reload.
@@ -149,6 +169,56 @@ version's section (`python3 scripts/release.py`).
   `Cache-Control` are unchanged.
 
   **Upgrade:** nothing to do.
+
+- After a login, logout or switch of organization, nothing of the previous user
+  or organization shows any more. In 0.4.0 and earlier, a page visited before the
+  change could show the previous user's or organization's data until it had
+  loaded again, and for as long as it stayed open if the new user wasn't allowed
+  to load it; other open tabs kept showing the old data too. Now all loaded data
+  is forgotten before `onSuccess` runs, the page on screen shows `loading.tsx`
+  and loads again, and other tabs follow. `mutateAsync` and `.call` of these
+  mutations no longer wait until the page has loaded again.
+
+  **Upgrade:** with the built-in `api.auth.*` and `api.orgs.*`, nothing to do.
+  If the app has its own login, logout or switch of user or organization, import
+  `sessionChanged` from `"northstack"` and call `sessionChanged();` in the
+  `onSuccess` of each of those mutations, before `navigate(...)`.
+
+- A query that failed is asked again the next time the user visits the page. In
+  0.4.0 and earlier, a page whose first load failed (a server error, a dropped
+  connection, `NOT_FOUND`, `UNAUTHORIZED`) kept showing that error on later
+  visits without asking the server, until a reload or 5 minutes without a visit.
+  That could also keep a user on `/login` after logging in. An error or
+  `UNAUTHORIZED` from a query in a `layout.tsx` now also shows `error.tsx` or
+  leads to `/login`; before, the whole page went blank.
+
+  **Upgrade:** nothing to do.
+
+- `just check` warns about foreign keys without an index, and the guide shows
+  the right index for lists in an organization. The guide's earlier advice (an
+  index that matches the `ORDER BY`) made SQLite read other organizations' rows
+  to find one organization's list. A missing index also makes each delete of an
+  organization, user or file read the whole table while other writes wait. The
+  warning doesn't fail the check.
+
+  **Upgrade:**
+  1. Run `just check` and read the `warning:` lines after `ok   gen-db`. Each
+     names a column and prints a `CREATE INDEX` line.
+  2. Run `just migration add_foreign_key_indexes` and put those lines in the new
+     file. If the app lists the table's rows filtered by that column, the
+     columns after it must be the list's `ORDER BY` columns, in the same order
+     and direction: `(org_id, created_at DESC, id DESC)` for `WHERE org_id = $1
+     ORDER BY created_at DESC, id DESC`.
+  3. Look at the other lists that filter by `org_id` or `user_id` too (in
+     `server/src/features/*/db.rs`): the check can't see an index that has the
+     filter column but lacks the sort columns. Give those an index like the one
+     in step 2.
+  4. In the same migration, `DROP INDEX` an old index with only the `ORDER BY`
+     columns (like `(created_at DESC, id DESC)`) if no list without that filter
+     uses it.
+  5. Run `just check` again; the warnings are gone. On a large table the
+     migration takes a few seconds and other writes wait, so deploy it at a
+     quiet time.
 
 - Uploads and backups to S3 no longer block other requests while the file is
   hashed for the signature: from 64 KB that happens on a blocking thread instead
