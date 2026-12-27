@@ -384,20 +384,23 @@ test("useQueries: a 401 doesn't come back after the login", async ({ page, serve
   await expect(heading(page, "d: bob@1")).toBeVisible();
 });
 
-test("a page still loading when the user changes loads as the new user", async ({ page, server }) => {
-  server.user = "ann";
-  await page.goto("/");
-  server.hold = true;
-  await go(page, "c");
-  await expect.poll(() => server.held.map((h) => h.who)).toEqual(["ann@1"]);
-  // Another tab logs in as Bob.
-  const other = await page.context().newPage();
-  await other.goto("/");
-  await press(other, "auth.login");
-  await expect.poll(() => server.held.map((h) => h.who)).toEqual(["ann@1", "bob@1"]);
-  await server.release();
-  await expect(heading(page, "c: bob@1")).toBeVisible();
-});
+for (const path of ["c", "d"]) {
+  test(`${path}: a page still loading when the user changes loads as the new user`, async ({ page, server }) => {
+    const all = (who: string) => (path === "d" ? [who, who] : [who]); // d has two queries
+    server.user = "ann";
+    await page.goto("/");
+    server.hold = true;
+    await go(page, path);
+    await expect.poll(() => server.held.map((h) => h.who)).toEqual(all("ann@1"));
+    // Another tab logs in as Bob.
+    const other = await page.context().newPage();
+    await other.goto("/");
+    await press(other, "auth.login");
+    await expect.poll(() => server.held.map((h) => h.who)).toEqual([...all("ann@1"), ...all("bob@1")]);
+    await server.release();
+    await expect(heading(page, `${path}: bob@1`)).toBeVisible();
+  });
+}
 
 test("back after a switch shows nothing old", async ({ page, server }) => {
   await annOnA(page, server);
