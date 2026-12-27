@@ -447,6 +447,11 @@ async fn gen_db(
             println!("updated {}", path.display());
         }
     }
+    // Last, and not an error: `check.sh` shows everything from the first
+    // `warning:` line on.
+    for warning in schema.unindexed_foreign_keys() {
+        println!("warning: {warning}");
+    }
     Ok(0)
 }
 
