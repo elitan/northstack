@@ -159,7 +159,7 @@ pub async fn run(pool: &SqlitePool, cfg: &BackupConfig) -> anyhow::Result<Backup
         let size = snapshot(pool, &tmp.0).await?;
         let bytes = tokio::fs::read(&tmp.0).await?;
         cfg.storage
-            .put(&key, &bytes, "application/x-sqlite3")
+            .put_bytes(&key, bytes.into(), "application/x-sqlite3")
             .await?;
         Ok(size)
     }
