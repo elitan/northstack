@@ -2,6 +2,10 @@
 
 export type NoteStats = { total: number, done: number, words: number, 
 /**
+ * Notes whose words the background job hasn't counted yet.
+ */
+uncounted: number, 
+/**
  * The most recent daily digest, if any.
  */
 lastDigestDay: string | null, };

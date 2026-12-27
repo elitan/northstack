@@ -10,6 +10,19 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+- Background jobs start right after they are enqueued. A worker that had just
+  been woken slept for up to 400 ms without noticing new jobs, so a job that
+  followed another within half a second, such as the next step of a pipeline,
+  typically waited 50 ms and up to 400 ms. It now starts within a few
+  milliseconds. Workers check for jobs more often while jobs keep coming, which
+  costs a little CPU per job, and a transaction that enqueues thousands of jobs
+  takes longer (3,000 jobs: about 25 ms), which other writes wait for. A write
+  transaction (`northstack::db::begin`) that has waited long for it then goes
+  before its first jobs; single writes straight to the pool don't. Scheduling a
+  job for later (`run_at` in the future) no longer wakes the workers.
+
+  **Upgrade:** nothing to do.
+
 - Deleting expired rows no longer blocks the app. The hourly cleanup (also run
   at startup) of finished jobs, expired sessions, invites, verifications and
   old emails, and `/_admin`'s job purge, deleted everything in one statement:
@@ -169,6 +182,42 @@ version's section (`python3 scripts/release.py`).
   `Cache-Control` are unchanged.
 
   **Upgrade:** nothing to do.
+
+- New: `useQueries` loads several queries at once and returns their data in
+  order, never undefined. Separate `useQuery` calls in one component load one
+  after another, a full round trip each, because the first one suspends the
+  component. With 5 queries and a 50 ms round trip, opening such a page takes
+  about 120 ms instead of 340 ms. Every query in `api` has a new `.query()` for
+  it, with the same arguments as `.useQuery()`. Errors, `NOT_FOUND`, the
+  redirect to `/login`, polling and refetching work as with `useQuery`; an
+  error shows as soon as one query fails.
+
+  **Upgrade:** nothing to do: existing pages keep working unchanged. Optional,
+  for faster pages:
+
+  1. List the files with several queries:
+     `grep -rc "useQuery(" web/app web/components --include="*.tsx" | grep -v ":[01]$"`
+  2. In each, look for one component (or hook) that calls `useQuery` two or
+     more times. One call in each of several components is fine: those already
+     load at the same time.
+  3. Take the calls whose input and options don't use another query's result,
+     and replace them with one call. Keep the order and the arguments:
+
+     ```tsx
+     // before
+     const { projects } = api.projects.list.useQuery({ q });
+     const stats = api.projects.stats.useQuery(null, { refetchInterval: 5000 });
+
+     // after, with `useQueries` imported from "northstack"
+     const [{ projects }, stats] = useQueries(
+       api.projects.list.query({ q }),
+       api.projects.stats.query(null, { refetchInterval: 5000 }),
+     );
+     ```
+
+  4. Leave a query whose input needs another one's data as a `useQuery` after
+     it. Also leave queries after a check that must stop them, such as
+     `if (!me) notFound()`: in `useQueries` they are sent anyway.
 
 - After a login, logout or switch of organization, nothing of the previous user
   or organization shows any more. In 0.4.0 and earlier, a page visited before the

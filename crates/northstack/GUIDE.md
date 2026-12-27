@@ -892,12 +892,24 @@ export default function NotePage({ params }: PageProps<{ id: string }>) {
 |---|---|
 | `api.ns.query.useQuery(input)` | Loads data; the page shows `loading.tsx` until it's there, then gets it (never undefined). Errors go to `error.tsx`, `NOT_FOUND` to `not-found.tsx`. |
 | `api.ns.query.useQuery(input, { refetchInterval })` | The same, polling (ms, or a function of the data; `false` stops) |
+| `useQueries(api.a.b.query(input), api.c.d.query(input))` | Loads several at once and returns their data in order; `.query()` takes the same arguments as `.useQuery()` |
 | `api.ns.mutation.useMutation({ onSuccess })` | Writes: `.mutate(input)`, `.isPending`, `.error`, `.data`. After success, `onSuccess` runs, then **every query refetches**, so nothing needs listing. |
 | `api.ns.proc.call(input)` | Plain async call, outside React (mutations also refetch) |
 | `refresh()` | Refetch everything (e.g. after a change the page didn't make) |
 | `useRealtime({ enabled })` | Keeps the shared `GET /events` SSE stream open (live query invalidation) and returns `"idle" \| "connecting" \| "open" \| "reconnecting"` |
 | `useRealtime<T>(name, handler)` | Subscribes to a named server event from `Realtime::publish*` (pass `"*"` for all events) while keeping the SSE stream open |
 | `isRpcError(error, "CONFLICT")` | Check an error's code |
+
+Several independent queries in one component go in one `useQueries`: separate
+`useQuery` calls load one after another, a round trip each. Use a second
+`useQuery` only when its input needs the first one's data.
+
+```tsx
+const [project, tasks] = useQueries(
+  api.projects.get.query({ id: params.id }),
+  api.tasks.list.query({ projectId: params.id }, { refetchInterval: 5000 }),
+);
+```
 
 To leave a page after a mutation (e.g. after a delete), navigate in
 `useMutation({ onSuccess })`: it runs before the refetch, so the deleted item
