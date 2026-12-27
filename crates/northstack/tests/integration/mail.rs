@@ -115,3 +115,57 @@ async fn resend_and_webhook_transports_post_json_and_auth_header() {
     assert_eq!(sent.len(), 2);
     assert!(sent.iter().all(|e| e.status == "sent"));
 }
+
+#[tokio::test]
+async fn emails_are_tried_for_85_minutes_while_the_provider_is_down() {
+    let router = axum::Router::new().route(
+        "/mail",
+        post(|| async { (StatusCode::SERVICE_UNAVAILABLE, "down") }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mail", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let db = db(&NONE).await;
+    let pool = db.pool();
+    let email = || Email::new("alice@example.com", "Welcome", "Hello Alice!");
+    let new = northstack::mail::enqueue(&pool, email()).await.unwrap();
+    // One from before the upgrade to 10 attempts: its row says 5.
+    let old = northstack::mail::enqueue(&pool, email()).await.unwrap();
+    sqlx::query("UPDATE northstack_jobs SET max_attempts = 5 WHERE id = $1")
+        .bind(old)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let app = App::<()>::new().mailer(Mailer::webhook(url, None, "app@example.com"));
+    let mut waited = std::collections::HashMap::from([(new, 0), (old, 0)]);
+    while app.jobs_ref().run_pending(&pool, ()).await.unwrap() > 0 {
+        let waiting: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT id, unixepoch(run_at) - unixepoch(updated_at)
+             FROM northstack_jobs WHERE status = 'queued'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        for (id, seconds) in waiting {
+            *waited.get_mut(&id).unwrap() += seconds;
+        }
+        // Instead of waiting.
+        sqlx::query("UPDATE northstack_jobs SET run_at = updated_at WHERE status = 'queued'")
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    let jobs: Vec<(i64, String, i32)> =
+        sqlx::query_as("SELECT id, status, attempts FROM northstack_jobs ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        jobs,
+        [(new, "dead".to_string(), 10), (old, "dead".to_string(), 5)]
+    );
+    assert_eq!((waited[&new], waited[&old]), (85 * 60 + 10, 150));
+}

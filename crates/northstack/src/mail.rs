@@ -81,7 +81,9 @@ pub struct SendEmailJob {
 
 impl Job for SendEmailJob {
     const KIND: &'static str = "northstack.send_email";
-    const MAX_ATTEMPTS: i32 = 5;
+    /// About 85 minutes with the backoff between them, so that an outage of the
+    /// mail provider doesn't lose emails.
+    const MAX_ATTEMPTS: i32 = 10;
 }
 
 /// Enqueue an email to be delivered by a background worker. Call inside the

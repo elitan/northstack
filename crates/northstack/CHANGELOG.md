@@ -20,6 +20,17 @@ version's section (`python3 scripts/release.py`).
   meanwhile, open it with `startTransition(() => setOpen(true))`, with
   `startTransition` from `"react"`.
 
+## 0.5.0
+
+- Emails survive a longer outage of the mail provider. When sending failed, it
+  was tried 5 times over two and a half minutes, and then the email was dead in
+  `/_admin` until somebody retried it. Now it is tried 10 times over about 85
+  minutes. Emails queued before the upgrade keep their 5 tries. An address that
+  can never work is also tried 10 times, and a password reset that arrives late
+  may have expired (after an hour).
+
+  **Upgrade:** nothing to do.
+
 - File uploads on a slow connection no longer fail. `POST /files` (`uploadFile`)
   ended with a 408 after `REQUEST_TIMEOUT_SECS` (30 s), so a 25 MB file needed
   about 7 Mbit/s. That variable no longer applies to it. An upload now ends
@@ -335,6 +346,16 @@ version's section (`python3 scripts/release.py`).
   about half as much.
 
   **Upgrade:** nothing to do.
+
+- Tables that were nearly empty at the last clean shutdown keep using their
+  indexes when they grow quickly. SQLite saved "this table has 1 row" and then
+  read whole tables, for up to about 30 minutes after a launch or an import:
+  the session lookup of every signed-in request, the job claim, and app queries
+  alike. `northstack::db::connect` now makes saved statistics (`sqlite_stat1`)
+  say at least 100 rows; those of bigger tables are unchanged.
+
+  **Upgrade:** nothing to do. Existing databases are corrected when the app
+  opens them.
 
 ## 0.4.0
 

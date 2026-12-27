@@ -4,6 +4,8 @@
 //! - `busy_timeout`: a writer waits up to 5 s for another writer instead of
 //!   failing with "database is locked" (SQLite allows one writer at a time).
 //! - Foreign keys are enforced.
+//! - Planner statistics never describe a table as (nearly) empty, see
+//!   `raise_small_statistics`.
 //! - Start transactions with [`begin`] (`BEGIN IMMEDIATE`), not `pool.begin()`.
 //!   A deferred transaction that reads and then writes fails with
 //!   `SQLITE_BUSY` when another connection wrote in between; an immediate one
@@ -19,7 +21,9 @@ use std::str::FromStr;
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteConnection, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous,
+};
 use sqlx::{Sqlite, SqlitePool, Transaction};
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -35,6 +39,8 @@ use tokio::time::Instant;
 /// ```
 pub const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%f+00:00')";
 
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Connection options for `url` (`sqlite:data/app.db`, a path, or
 /// `sqlite::memory:`) with northstack's settings.
 pub fn options(url: &str) -> sqlx::Result<SqliteConnectOptions> {
@@ -47,7 +53,7 @@ pub fn options(url: &str) -> sqlx::Result<SqliteConnectOptions> {
         .create_if_missing(true)
         .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Normal)
-        .busy_timeout(Duration::from_secs(5))
+        .busy_timeout(BUSY_TIMEOUT)
         .foreign_keys(true)
         .optimize_on_close(true, None))
 }
@@ -65,9 +71,77 @@ pub async fn connect(url: &str, max_connections: u32) -> anyhow::Result<SqlitePo
     SqlitePoolOptions::new()
         .max_connections(max_connections.max(1))
         .acquire_timeout(Duration::from_secs(10))
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                // Only costs speed, so it never fails a connection (the
+                // database can be read-only, or locked by a long write).
+                if let Err(e) = raise_small_statistics(conn).await {
+                    tracing::debug!(error = %e, "could not adjust planner statistics");
+                }
+                Ok(())
+            })
+        })
         .connect_with(options)
         .await
         .map_err(|e| anyhow::anyhow!("opening database {}: {e}", path.display()))
+}
+
+/// Make saved planner statistics say every table has at least 100 rows.
+///
+/// Connections run `PRAGMA optimize` when they close, which saves each table's
+/// size in `sqlite_stat1`. For a table with one row SQLite then plans to scan
+/// it rather than use an index, and keeps doing so while the table grows,
+/// until a connection closes and measures again: after a launch or an import,
+/// a session lookup reads every user and session. From about 80 rows the
+/// framework's queries use their indexes, and 100 still tells SQLite that the
+/// table is small, so it joins from a lookup table to a big one and not the
+/// other way around (without any statistics it assumes a million rows).
+///
+/// Runs on every new connection, because SQLite reads the statistics when it
+/// opens the database.
+async fn raise_small_statistics(conn: &mut SqliteConnection) -> sqlx::Result<()> {
+    let analyzed: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_stat1')",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    if !analyzed {
+        return Ok(());
+    }
+    // `stat` is the number of rows, then other numbers: "1 1". Read first, so
+    // that opening a connection rarely needs the write lock.
+    let small: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_stat1 WHERE CAST(stat AS INTEGER) < 100)",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    if small {
+        // A request may be waiting for this connection: don't make it wait for
+        // a long write.
+        set_busy_timeout(conn, Duration::from_millis(100)).await?;
+        let raised = sqlx::query(
+            "UPDATE sqlite_stat1 SET stat = '100' || ltrim(stat, '0123456789')
+             WHERE CAST(stat AS INTEGER) < 100",
+        )
+        .execute(&mut *conn)
+        .await;
+        set_busy_timeout(conn, BUSY_TIMEOUT).await?;
+        raised?;
+    }
+    // This connection has already read the old statistics, also if another one
+    // raised them just now. This makes it read them again.
+    sqlx::query("PRAGMA writable_schema = RESET")
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+async fn set_busy_timeout(conn: &mut SqliteConnection, timeout: Duration) -> sqlx::Result<()> {
+    let pragma = format!("PRAGMA busy_timeout = {}", timeout.as_millis());
+    sqlx::query(sqlx::AssertSqlSafe(pragma))
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 /// `sqlite::memory:` or `?mode=memory`. (sqlx names these
@@ -159,6 +233,8 @@ pub fn file_path(url: &str) -> sqlx::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use sqlx::ConnectOptions;
+
     use super::*;
 
     /// How many ms of paused time a worker waits, when `done` ms from now the
@@ -204,5 +280,56 @@ mod tests {
         assert_eq!(waiting.0.borrow().len(), 2);
         drop((second, third));
         assert!(waiting.0.borrow().is_empty());
+    }
+
+    /// Raising the statistics gives up on a locked database by itself, instead
+    /// of using the connection's own, longer busy timeout.
+    #[tokio::test]
+    async fn raising_statistics_does_not_wait_for_a_long_write() {
+        let db = crate::testing::db(&sqlx::migrate::Migrator::DEFAULT).await;
+        // Another connection from the pool would raise the statistics when it
+        // opens, so this one does everything, also holding the lock.
+        let mut writer = db.acquire().await.unwrap();
+        // Saves "1 row" for this table.
+        sqlx::raw_sql(
+            "CREATE TABLE t (a INTEGER); CREATE INDEX t_a ON t (a);
+             INSERT INTO t VALUES (1); ANALYZE t;",
+        )
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+        let path: String = sqlx::query_scalar("SELECT file FROM pragma_database_list")
+            .fetch_one(&mut *writer)
+            .await
+            .unwrap();
+        // The lock is held until this has returned, and this connection would
+        // wait a day for it. So this returns only if the limit is in force,
+        // however slow the machine is; the timeout just turns a hang into a
+        // failure.
+        let mut conn = options(&path)
+            .unwrap()
+            .busy_timeout(Duration::from_secs(24 * 60 * 60))
+            .connect()
+            .await
+            .unwrap();
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+        let raised =
+            tokio::time::timeout(Duration::from_secs(120), raise_small_statistics(&mut conn))
+                .await
+                .expect("waits for the lock with the connection's own busy timeout");
+        let error = raised.expect_err("the database is locked");
+        assert!(error.to_string().contains("locked"), "{error}");
+        sqlx::query("ROLLBACK").execute(&mut *writer).await.unwrap();
+
+        // Without the lock it works.
+        raise_small_statistics(&mut conn).await.unwrap();
+        let stat: String = sqlx::query_scalar("SELECT stat FROM sqlite_stat1 WHERE idx = 't_a'")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(stat, "100 1");
     }
 }

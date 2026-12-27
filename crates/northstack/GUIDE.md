@@ -623,6 +623,8 @@ tx.commit().await?;
 - When neither is set (local dev and tests), emails are captured in
   `northstack_emails`: view them in `/_admin` (Mailbox tab) or read them in
   tests with `northstack::mail::sent(&pool).await?`.
+- When sending fails, it is tried 10 times over about 85 minutes. After that
+  the job is dead in `/_admin`, where you can retry it.
 
 ### Files
 

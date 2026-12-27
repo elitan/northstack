@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeZone, Utc};
 use northstack::testing::db;
+use sqlx::ConnectOptions;
 use sqlx::migrate::Migrator;
 
 static NONE: Migrator = Migrator::DEFAULT;
@@ -313,4 +314,169 @@ async fn sqlite_is_built_for_concurrent_readers() {
         opts.iter().any(|o| o == "DEFAULT_MEMSTATUS=0"),
         "SQLite was built without DEFAULT_MEMSTATUS=0; is LIBSQLITE3_FLAGS from .cargo/config.toml applied? {opts:?}"
     );
+}
+
+/// `lookup_session` in auth.rs, which runs on every signed-in request.
+const SESSION_LOOKUP: &str = "
+    SELECT u.id, u.email, u.name, u.created_at,
+           o.id AS org_id, o.name AS org_name, o.slug AS org_slug, m.role AS org_role
+    FROM northstack_sessions s
+    JOIN northstack_users u ON u.id = s.user_id
+    LEFT JOIN northstack_org_members m
+      ON m.org_id = s.active_org_id AND m.user_id = s.user_id
+    LEFT JOIN northstack_orgs o ON o.id = m.org_id
+    WHERE s.token_hash = $1
+      AND u.blocked_at IS NULL
+      AND s.expires_at > strftime('%Y-%m-%dT%H:%M:%f+00:00')";
+
+/// `READY` in jobs.rs, which every idle worker polls.
+const JOB_READY: &str = "
+    SELECT EXISTS (
+        SELECT 1 FROM northstack_jobs
+        WHERE status = 'queued' AND run_at <= strftime('%Y-%m-%dT%H:%M:%f+00:00')
+    ) OR EXISTS (
+        SELECT 1 FROM northstack_jobs
+        WHERE status = 'running' AND locked_until < strftime('%Y-%m-%dT%H:%M:%f+00:00')
+    )";
+
+/// An app's own query.
+const APP_QUERY: &str = "
+    SELECT p.name, i.title FROM items i JOIN projects p ON p.id = i.project_id
+    WHERE i.owner = $1 AND p.archived = 0";
+
+/// A database with one row per table, closed cleanly, so with saved
+/// statistics that say "1 row". Returns its URL.
+async fn small_database_closed_cleanly(db: &northstack::testing::TestDb) -> String {
+    sqlx::raw_sql(
+        "CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT UNIQUE, archived INTEGER NOT NULL);
+         CREATE TABLE items (project_id INTEGER, owner TEXT, title TEXT);
+         CREATE INDEX items_owner ON items (owner);
+         INSERT INTO projects VALUES (1, 'p', 0);
+         INSERT INTO items VALUES (1, 'o', 't');
+         INSERT INTO northstack_users (id, email, name, password_hash) VALUES (x'01', 'a@example.com', 'A', 'h');
+         INSERT INTO northstack_orgs (id, name, slug) VALUES (x'02', 'O', 'o');
+         INSERT INTO northstack_org_members (org_id, user_id, role) VALUES (x'02', x'01', 'owner');
+         INSERT INTO northstack_sessions (token_hash, user_id, expires_at, active_org_id)
+             VALUES (x'03', x'01', '2999-01-01T00:00:00.000+00:00', x'02');
+         INSERT INTO northstack_jobs (kind, payload, max_attempts, timeout_secs) VALUES ('k', '{}', 1, 60);",
+    )
+    .execute(&**db)
+    .await
+    .unwrap();
+    let path: String = sqlx::query_scalar("SELECT file FROM pragma_database_list")
+        .fetch_one(&**db)
+        .await
+        .unwrap();
+    db.close().await;
+    format!("sqlite:{path}")
+}
+
+async fn plan(conn: &mut sqlx::SqliteConnection, sql: &str) -> String {
+    let rows: Vec<(i64, i64, i64, String)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
+            .bind("x")
+            .fetch_all(conn)
+            .await
+            .unwrap();
+    rows.into_iter()
+        .map(|r| r.3)
+        .filter(|step| step != "SCAN CONSTANT ROW")
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Statistics saved while a table had one row don't make SQLite scan it: the
+/// plans it picks must hold when the table grows.
+#[tokio::test]
+async fn plans_use_indexes_after_a_clean_close_with_small_tables() {
+    let db = db(&NONE).await;
+    let url = small_database_closed_cleanly(&db).await;
+    // A clean close saves statistics again, so go around twice.
+    for _ in 0..2 {
+        let pool = northstack::db::connect(&url, 4).await.unwrap();
+        // Several connections opened at the same time each have the fix.
+        let conns = tokio::join!(
+            pool.acquire(),
+            pool.acquire(),
+            pool.acquire(),
+            pool.acquire()
+        );
+        for conn in [conns.0, conns.1, conns.2, conns.3] {
+            let mut conn = conn.unwrap();
+            for sql in [SESSION_LOOKUP, JOB_READY, APP_QUERY] {
+                let plan = plan(&mut conn, sql).await;
+                assert!(
+                    plan.contains("SEARCH") && !plan.contains("SCAN"),
+                    "{plan}\nfor{sql}"
+                );
+            }
+        }
+        pool.close().await;
+    }
+}
+
+/// Bigger tables keep the statistics SQLite measured.
+#[tokio::test]
+async fn statistics_of_bigger_tables_are_kept() {
+    let db = db(&NONE).await;
+    sqlx::raw_sql(
+        "CREATE TABLE big (a INTEGER, b INTEGER);
+         CREATE INDEX big_a ON big (a);
+         WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 300)
+         INSERT INTO big SELECT i % 3, i FROM c;",
+    )
+    .execute(&*db)
+    .await
+    .unwrap();
+    let url = small_database_closed_cleanly(&db).await;
+    let pool = northstack::db::connect(&url, 1).await.unwrap();
+    let stats: Vec<(String, String)> = sqlx::query_as(
+        "SELECT idx, stat FROM sqlite_stat1
+         WHERE idx IN ('big_a', 'sqlite_autoindex_northstack_users_1') ORDER BY idx",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        stats,
+        [
+            ("big_a".into(), "300 100".into()),
+            ("sqlite_autoindex_northstack_users_1".into(), "100 1".into()),
+        ]
+    );
+}
+
+/// A database that can't be written to right now, or at all, still opens, with
+/// the usual settings. (That it doesn't wait long for the lock is tested in
+/// src/db.rs.)
+#[tokio::test]
+async fn small_statistics_never_fail_a_connection() {
+    let db = db(&NONE).await;
+    let url = small_database_closed_cleanly(&db).await;
+
+    let read_only = northstack::db::connect(&format!("{url}?mode=ro"), 1)
+        .await
+        .unwrap();
+    let users: i64 = sqlx::query_scalar("SELECT count(*) FROM northstack_users")
+        .fetch_one(&read_only)
+        .await
+        .unwrap();
+    assert_eq!(users, 1);
+
+    // Another process in a long write transaction.
+    let mut writer = northstack::db::options(&url)
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut writer)
+        .await
+        .unwrap();
+    let pool = northstack::db::connect(&url, 1).await.unwrap();
+    let timeout: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(timeout, 5000);
 }
