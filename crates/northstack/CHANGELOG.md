@@ -15,8 +15,11 @@ version's section (`python3 scripts/release.py`).
   followed another within half a second, such as the next step of a pipeline,
   typically waited 50 ms and up to 400 ms. It now starts within a few
   milliseconds. Workers check for jobs more often while jobs keep coming, which
-  costs a little CPU per job. Scheduling a job for later (`run_at` in the
-  future) no longer wakes the workers.
+  costs a little CPU per job, and a transaction that enqueues thousands of jobs
+  takes longer (3,000 jobs: about 25 ms), which other writes wait for. Writes
+  that have waited long for such a transaction then go before its first jobs.
+  Scheduling a job for later (`run_at` in the future) no longer wakes the
+  workers.
 
   **Upgrade:** nothing to do.
 

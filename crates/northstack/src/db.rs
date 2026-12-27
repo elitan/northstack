@@ -13,12 +13,16 @@
 //! `chrono::DateTime<Utc>` from Rust. Both end in `+00:00`, so they compare
 //! and sort correctly as text.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{Sqlite, SqlitePool, Transaction};
+use tokio::sync::watch;
+use tokio::time::Instant;
 
 /// The current time in SQL, in the layout sqlx uses for `DateTime<Utc>`
 /// (sqlx writes 0, 3, 6 or 9 fractional digits, this always 3; they still
@@ -82,7 +86,58 @@ fn is_memory(url: &str) -> bool {
 /// tx.commit().await?;
 /// ```
 pub async fn begin(pool: &SqlitePool) -> sqlx::Result<Transaction<'static, Sqlite>> {
+    let _waiting = WAITING.start();
     pool.begin_with("BEGIN IMMEDIATE").await
+}
+
+/// The [`begin`] calls in this process that wait for the write lock.
+pub(crate) static WAITING: LazyLock<Waiting> = LazyLock::new(Waiting::default);
+
+/// SQLite has no queue for the write lock: a waiting writer sleeps and tries
+/// again, first after 1 ms, but after 53 ms only every 25 to 100 ms. Whoever
+/// writes a lot when a long transaction commits can take the lock again and
+/// again while that writer sleeps. So job workers let it go first.
+#[derive(Default)]
+pub(crate) struct Waiting(watch::Sender<BTreeMap<u64, Instant>>);
+
+impl Waiting {
+    /// From here SQLite's pauses are long.
+    const LONG: Duration = Duration::from_millis(50);
+    /// SQLite's longest pause: by then the writer has tried.
+    const PAUSE: Duration = Duration::from_millis(100);
+
+    /// Counts as waiting until the result is dropped.
+    fn start(&self) -> impl Drop + '_ {
+        struct Guard<'a>(&'a Waiting, u64);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                self.0.0.send_modify(|waiting| {
+                    waiting.remove(&self.1);
+                });
+            }
+        }
+        let mut id = 0;
+        self.0.send_modify(|waiting| {
+            id = waiting.last_key_value().map_or(0, |(last, _)| last + 1);
+            waiting.insert(id, Instant::now());
+        });
+        Guard(self, id)
+    }
+
+    /// Wait, but not for long, until the writers that have waited long by now
+    /// have the lock. Later ones don't count, so this ends under constant writes.
+    pub(crate) async fn let_long_waiting_go_first(&self) {
+        let mut waiting = self.0.subscribe();
+        let long: BTreeMap<u64, Instant> = waiting
+            .borrow_and_update()
+            .iter()
+            .filter(|(_, since)| since.elapsed() >= Self::LONG)
+            .map(|(id, since)| (*id, *since))
+            .collect();
+        let gone =
+            waiting.wait_for(|now| long.iter().all(|(id, since)| now.get(id) != Some(since)));
+        let _ = tokio::time::timeout(Self::PAUSE, gone).await;
+    }
 }
 
 /// The file behind a `DATABASE_URL`, for messages and `db-reset`. An error
@@ -94,4 +149,54 @@ pub fn file_path(url: &str) -> sqlx::Result<PathBuf> {
         ));
     }
     Ok(options(url)?.get_filename().to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How many ms of paused time a worker waits, when `done` ms from now the
+    /// writers in `writers` get the lock.
+    async fn worker_waits<T>(waiting: &Waiting, writers: T, done: u64) -> u128 {
+        let start = Instant::now();
+        let worker = async {
+            waiting.let_long_waiting_go_first().await;
+            start.elapsed().as_millis()
+        };
+        let writer = async {
+            tokio::time::sleep(Duration::from_millis(done)).await;
+            drop(writers);
+        };
+        tokio::join!(worker, writer).0
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn workers_let_a_long_waiting_write_go_first() {
+        let waiting = Waiting::default();
+        assert_eq!(worker_waits(&waiting, (), 10).await, 0, "nobody waits");
+
+        let write = waiting.start();
+        tokio::time::advance(Duration::from_millis(49)).await;
+        assert_eq!(worker_waits(&waiting, write, 10).await, 0, "still quick");
+
+        let write = waiting.start();
+        tokio::time::advance(Duration::from_millis(50)).await;
+        let _newcomer = waiting.start();
+        assert_eq!(worker_waits(&waiting, write, 30).await, 30);
+
+        let write = waiting.start();
+        tokio::time::advance(Duration::from_millis(50)).await;
+        assert_eq!(worker_waits(&waiting, write, 5000).await, 100, "no longer");
+    }
+
+    #[tokio::test]
+    async fn begin_waits_only_until_it_has_the_lock_or_is_cancelled() {
+        let waiting = Waiting::default();
+        let (first, second) = (waiting.start(), waiting.start());
+        drop(first);
+        let third = waiting.start();
+        assert_eq!(waiting.0.borrow().len(), 2);
+        drop((second, third));
+        assert!(waiting.0.borrow().is_empty());
+    }
 }

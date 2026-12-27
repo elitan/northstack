@@ -242,7 +242,7 @@ impl<S: Clone + Send + Sync + 'static> Jobs<S> {
     pub async fn run_pending(&self, pool: &SqlitePool, state: S) -> anyhow::Result<usize> {
         let mut ran = 0;
         loop {
-            let claimed = claim(pool, 1).await?;
+            let claimed = claim(pool, 1, true).await?;
             let Some(job) = claimed.into_iter().next() else {
                 return Ok(ran);
             };
@@ -385,11 +385,16 @@ const CLAIM: &str = r#"
     RETURNING id, kind, payload, attempts, max_attempts, timeout_secs
 "#;
 
-async fn claim(pool: &SqlitePool, limit: i64) -> sqlx::Result<Vec<ClaimedJob>> {
+async fn claim(pool: &SqlitePool, limit: i64, was_idle: bool) -> sqlx::Result<Vec<ClaimedJob>> {
     // Cheap read first, so idle polling never takes the write lock.
     let ready: bool = sqlx::query_scalar(READY).fetch_one(pool).await?;
     if !ready {
         return Ok(Vec::new());
+    }
+    // These jobs may come from a long transaction that just committed. The
+    // writes that waited for it go before a run of claims and finished jobs.
+    if was_idle {
+        crate::db::WAITING.let_long_waiting_go_first().await;
     }
     // One statement, so it is atomic: SQLite runs one write at a time.
     sqlx::query_as(CLAIM).bind(limit).fetch_all(pool).await
@@ -488,6 +493,7 @@ pub async fn run_workers<S: Clone + Send + Sync + 'static>(
     tracing::info!(concurrency, kinds = ?jobs.kinds(), "workers started");
 
     let mut idle = Idle::new(WAKE.subscribe());
+    let mut was_idle = true;
     loop {
         // Wait for at least one free slot.
         let first = tokio::select! {
@@ -499,8 +505,9 @@ pub async fn run_workers<S: Clone + Send + Sync + 'static>(
             held.push(p);
         }
 
-        match claim(&pool, held.len() as i64).await {
+        match claim(&pool, held.len() as i64, was_idle).await {
             Ok(claimed) if !claimed.is_empty() => {
+                was_idle = false;
                 for job in claimed {
                     let permit = held.pop().expect("claimed at most held permits");
                     let (jobs, pool, state) = (jobs.clone(), pool.clone(), state.clone());
@@ -517,6 +524,7 @@ pub async fn run_workers<S: Clone + Send + Sync + 'static>(
             Err(e) => tracing::error!(error = %e, "failed to claim jobs"),
         }
         drop(held);
+        was_idle = true;
 
         tokio::select! {
             _ = idle.wait(config.poll_interval) => {}
@@ -701,7 +709,7 @@ mod tests {
 
     /// Claim `limit` jobs; their ids, sorted (a batch starts all at once).
     async fn claim_ids(pool: &SqlitePool, limit: i64) -> Vec<i64> {
-        let mut ids: Vec<i64> = claim(pool, limit)
+        let mut ids: Vec<i64> = claim(pool, limit, true)
             .await
             .unwrap()
             .iter()
@@ -797,7 +805,7 @@ mod tests {
     async fn an_expired_lease_is_claimed_once_as_a_new_attempt() {
         let db = setup().await;
         add(&db, 1, 60, Some(5)).await;
-        let claimed = claim(&db, 8).await.unwrap();
+        let claimed = claim(&db, 8, true).await.unwrap();
         assert_eq!(claimed.len(), 1);
         assert_eq!((claimed[0].id, claimed[0].attempts), (1, 2));
         assert!(claim_ids(&db, 8).await.is_empty(), "the lease was renewed");
