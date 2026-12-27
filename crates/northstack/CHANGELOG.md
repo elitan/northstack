@@ -103,6 +103,12 @@ version's section (`python3 scripts/release.py`).
   `await expect(page.getByLabel("Title")).toHaveValue(title);` after
   `const url = page.url();`. Nothing else to do.
 
+- A double click on a link adds one entry to the browser's history, not two, so
+  "back" leaves the page with one press. The same goes for `navigate` to the
+  current URL.
+
+  **Upgrade:** nothing to do.
+
 - A page whose code failed to load (a dropped connection) loads again on "Try
   again" or the next visit. Before, it stayed broken until a full reload.
 
