@@ -530,7 +530,10 @@ App::new()
     .auth(Auth::new().organizations().oauth_from_env()) // + orgs, roles, active org on session
 ```
 
-- Passwords are hashed with Argon2id on the CPU pool. Sessions are stored in
+- Passwords are hashed with Argon2id on their own threads, not on the CPU pool,
+  so long `cpu::spawn` work doesn't hold up logins. There are as many as
+  `CPU_THREADS`, but at most 4: each hash in progress takes about 19 MB of
+  memory. Sessions are stored in
   `northstack_sessions` (SHA-256 hash only), sent as `HttpOnly; SameSite=Lax`
   cookies (`Secure` outside localhost), and protected by an `Origin` check on
   `POST /rpc/*`.
@@ -1158,7 +1161,7 @@ Configuration (environment):
 | `MIGRATE_ON_START` | `true` | |
 | `REQUEST_TIMEOUT_SECS` | `30` | |
 | `SHUTDOWN_TIMEOUT_SECS` | `5` | How long requests in flight may take to finish after SIGTERM (see "Stopping") |
-| `CPU_THREADS` | cores − 1 | Size of the CPU pool |
+| `CPU_THREADS` | cores − 1 | Size of the `cpu::spawn` pool. Password hashing doesn't use that pool; it has as many threads of its own, at most 4 |
 | `LOG_FORMAT` | `json` | `pretty` for development |
 | `RUST_LOG` | `info` | |
 

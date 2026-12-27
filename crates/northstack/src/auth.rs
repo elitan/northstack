@@ -419,9 +419,9 @@ async fn login<S>(ctx: Ctx<S>, input: LoginInput) -> RpcResult<AuthSession> {
                 created_at: r.created_at,
             }),
             r.blocked_at.is_some(),
-            r.password_hash,
+            Some(r.password_hash),
         ),
-        None => (None, false, dummy_password_hash().to_string()),
+        None => (None, false, None),
     };
 
     let valid = verify_password(input.password, hash).await?;
@@ -598,7 +598,7 @@ async fn change_password<S>(ctx: Ctx<S>, input: ChangePasswordInput) -> RpcResul
             .bind(user.id)
             .fetch_one(&ac.pool)
             .await?;
-    if !verify_password(input.current_password, current_hash).await? {
+    if !verify_password(input.current_password, Some(current_hash)).await? {
         return Err(RpcError::unauthorized("current password is incorrect"));
     }
     let new_hash = hash_password(input.new_password).await?;
@@ -764,7 +764,7 @@ pub(crate) async fn cleanup_expired(
 // --- password & token crypto -------------------------------------------------
 
 pub(crate) async fn hash_password(password: String) -> RpcResult<String> {
-    crate::cpu::spawn(move || {
+    crate::cpu::spawn_hash(move || {
         let salt = SaltString::generate(&mut OsRng);
         Argon2::default()
             .hash_password(password.as_bytes(), &salt)
@@ -776,9 +776,11 @@ pub(crate) async fn hash_password(password: String) -> RpcResult<String> {
     .map_err(RpcError::internal)
 }
 
-async fn verify_password(password: String, hash: String) -> RpcResult<bool> {
-    crate::cpu::spawn(move || {
-        let Ok(parsed) = PasswordHash::new(&hash) else {
+/// `hash` is `None` for an unknown account: checking takes as long, and fails.
+async fn verify_password(password: String, hash: Option<String>) -> RpcResult<bool> {
+    crate::cpu::spawn_hash(move || {
+        let hash = hash.as_deref().unwrap_or_else(|| dummy_password_hash());
+        let Ok(parsed) = PasswordHash::new(hash) else {
             return false;
         };
         Argon2::default()
