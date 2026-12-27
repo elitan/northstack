@@ -965,7 +965,8 @@ mod tests {
             .put("a", &vec![1; 2 * SMALL_FILE as usize], "video/mp4")
             .await
             .unwrap();
-        let Opened::Found(obj) = storage.open("a", None).await.unwrap() else {
+        let size = 2 * SMALL_FILE;
+        let Opened::Found(obj) = storage.open("a", size, None).await.unwrap() else {
             panic!("not found");
         };
         let file = std::fs::File::options().write(true).open(dir.join("a"));
