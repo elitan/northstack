@@ -472,6 +472,7 @@ fn is_framework_file(path: &str) -> bool {
         "web/e2e/realtime-reconnect.spec.ts",
         "web/e2e/realtime.spec.ts",
         "web/e2e/use-queries.spec.ts",
+        "web/e2e/session.spec.ts",
     ];
     DIRS.iter().any(|d| path.starts_with(d)) || FILES.contains(&path)
 }
@@ -1067,6 +1068,7 @@ lto = "thin"
             "web/e2e/realtime.spec.ts",
             "web/e2e/use-queries.spec.ts",
             "web/e2e/use-queries/app/page.tsx",
+            "web/e2e/session.spec.ts",
         ] {
             assert!(is_framework_file(f), "{f}");
         }

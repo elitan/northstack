@@ -565,6 +565,23 @@ pub async fn delete(ctx: Ctx<AppState>, input: ProjectId) -> RpcResult<()> {
 - On the frontend, if a `/login` page exists (`app/login/page.tsx`), any query
   returning `UNAUTHORIZED` redirects to `/login?next=<current>`. Protect a
   section with a nested `layout.tsx` that checks `api.auth.me.useQuery(null)`.
+- When the user or active organization changes (login, signup, logout, password
+  reset, creating, switching, joining or leaving an organization), the frontend
+  forgets everything it had loaded before `onSuccess` runs. The page on screen
+  shows `loading.tsx` and loads again, also in the browser's other tabs. **With
+  your own login instead of the built-in one,** do the same with
+  `sessionChanged()` from `"northstack"`, after every login, logout or switch and
+  before you navigate:
+
+```tsx
+const login = api.account.login.useMutation({
+  onSuccess: () => {
+    sessionChanged();
+    navigate(searchParams.next ?? "/");
+  },
+});
+```
+
 - In integration tests, `testing::Client` keeps a cookie jar automatically, so
   calling `client.call("auth.signup", ...)` authenticates subsequent requests.
 
