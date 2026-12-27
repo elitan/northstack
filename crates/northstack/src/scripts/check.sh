@@ -123,6 +123,8 @@ step migrate \
 step gen-db \
   "Rust types are generated from the database into server/src/db/schema.rs (and column types for the sqlx macros into server/sqlx.toml). In CI: run 'just check' locally and commit both. For unsupported types, change the column's declared type." \
   northstack gen-db $CI_FLAG
+# Warnings (a foreign key without an index) don't fail the check; show them.
+sed -n '/^warning: /,$p' "$LOG"
 
 step compile \
   "Fix the errors above. 'error returned from database' means a query doesn't match the schema; the current schema is in server/src/db/schema.rs. 'no built-in mapping found' means a computed column (count, sum, CASE, a subquery) needs its type: 'count(*) AS \"total!: i64\"' (! = never null)." \
