@@ -10,30 +10,6 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
-- After a login, logout or switch of organization, nothing of the previous user
-  or organization shows any more. In 0.4.0 and earlier, a page visited before the
-  change could show the previous user's or organization's data until it had
-  loaded again, and for as long as it stayed open if the new user wasn't allowed
-  to load it; other open tabs kept showing the old data too. Now all loaded data
-  is forgotten before `onSuccess` runs, the page on screen shows `loading.tsx`
-  and loads again, and other tabs follow. `mutateAsync` and `.call` of these
-  mutations no longer wait until the page has loaded again.
-
-  **Upgrade:** with the built-in `api.auth.*` and `api.orgs.*`, nothing to do.
-  If the app has its own login, logout or switch of user or organization, import
-  `sessionChanged` from `"northstack"` and call `sessionChanged();` in the
-  `onSuccess` of each of those mutations, before `navigate(...)`.
-
-- A query that failed is asked again the next time the user visits the page. In
-  0.4.0 and earlier, a page whose first load failed (a server error, a dropped
-  connection, `NOT_FOUND`, `UNAUTHORIZED`) kept showing that error on later
-  visits without asking the server, until a reload or 5 minutes without a visit.
-  That could also keep a user on `/login` after logging in. An error or
-  `UNAUTHORIZED` from a query in a `layout.tsx` now also shows `error.tsx` or
-  leads to `/login`; before, the whole page went blank.
-
-  **Upgrade:** nothing to do.
-
 - Deleting expired rows no longer blocks the app. The hourly cleanup (also run
   at startup) of finished jobs, expired sessions, invites, verifications and
   old emails, and `/_admin`'s job purge, deleted everything in one statement:
@@ -82,6 +58,16 @@ version's section (`python3 scripts/release.py`).
   **Upgrade:** nothing to do. If you used `app restore --latest` with more than
   1,000 backups in S3, check that you got the newest one. The next backup
   deletes the old ones beyond `BACKUP_KEEP` that were missed before.
+
+- Stalled downloads can't block other requests to S3. In an app that turns on
+  `reqwest`'s `http2` feature (it's on by default), a storage server that
+  speaks HTTP/2 got all requests over one connection, and three clients that
+  stopped reading a large file were enough to hang the rest. S3 requests now
+  always use HTTP/1.1. A download is also checked against the file's recorded
+  size when the S3 server doesn't send a `Content-Length`, so one that was cut
+  off fails instead of looking complete.
+
+  **Upgrade:** nothing to do.
 
 - The embedded frontend is gzipped once per file instead of on every request,
   and served from the binary without copying. Responses now have a
@@ -171,6 +157,30 @@ version's section (`python3 scripts/release.py`).
   download now fails after it started (the client sees an incomplete response)
   instead of answering `500`. Access rules, `Content-Disposition` and
   `Cache-Control` are unchanged.
+
+  **Upgrade:** nothing to do.
+
+- After a login, logout or switch of organization, nothing of the previous user
+  or organization shows any more. In 0.4.0 and earlier, a page visited before the
+  change could show the previous user's or organization's data until it had
+  loaded again, and for as long as it stayed open if the new user wasn't allowed
+  to load it; other open tabs kept showing the old data too. Now all loaded data
+  is forgotten before `onSuccess` runs, the page on screen shows `loading.tsx`
+  and loads again, and other tabs follow. `mutateAsync` and `.call` of these
+  mutations no longer wait until the page has loaded again.
+
+  **Upgrade:** with the built-in `api.auth.*` and `api.orgs.*`, nothing to do.
+  If the app has its own login, logout or switch of user or organization, import
+  `sessionChanged` from `"northstack"` and call `sessionChanged();` in the
+  `onSuccess` of each of those mutations, before `navigate(...)`.
+
+- A query that failed is asked again the next time the user visits the page. In
+  0.4.0 and earlier, a page whose first load failed (a server error, a dropped
+  connection, `NOT_FOUND`, `UNAUTHORIZED`) kept showing that error on later
+  visits without asking the server, until a reload or 5 minutes without a visit.
+  That could also keep a user on `/login` after logging in. An error or
+  `UNAUTHORIZED` from a query in a `layout.tsx` now also shows `error.tsx` or
+  leads to `/login`; before, the whole page went blank.
 
   **Upgrade:** nothing to do.
 
