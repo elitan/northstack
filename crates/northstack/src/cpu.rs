@@ -14,26 +14,25 @@ use rayon::ThreadPool;
 
 /// For the app: [`spawn`].
 static POOL: LazyLock<ThreadPool> = LazyLock::new(|| {
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
     let threads = std::env::var("CPU_THREADS")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or_else(all_cores_but_one);
+        .unwrap_or_else(|| cores.saturating_sub(1).max(1));
     build("northstack-cpu", threads)
 });
 
 /// Password hashing has its own threads, so a long app task can't hold up
-/// logins, nor a burst of logins the app's tasks.
+/// logins, nor a burst of logins the app's tasks. Never more than the app has:
+/// a small `CPU_THREADS` also limits the memory for hashing.
 static HASH_POOL: LazyLock<ThreadPool> =
-    LazyLock::new(|| build("northstack-hash", all_cores_but_one().min(MAX_HASHES)));
+    LazyLock::new(|| build("northstack-hash", threads().min(MAX_HASHES)));
 
 /// Password hashes in progress at most. Each takes about 19 MB of memory and
 /// 30 ms of CPU, so this is about 80 MB and 130 logins per second.
 const MAX_HASHES: usize = 4;
-
-fn all_cores_but_one() -> usize {
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    cores.saturating_sub(1).max(1)
-}
 
 fn build(name: &'static str, threads: usize) -> ThreadPool {
     rayon::ThreadPoolBuilder::new()
