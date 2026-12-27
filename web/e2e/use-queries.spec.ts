@@ -10,8 +10,8 @@ const expect = baseExpect.configure({ timeout: 30_000 });
 const web = fileURLToPath(new URL("..", import.meta.url));
 
 type Name = "list" | "stats" | "get";
-type Code = "INTERNAL" | "NOT_FOUND" | "UNAUTHORIZED";
-const STATUS = { INTERNAL: 500, NOT_FOUND: 404, UNAUTHORIZED: 401 };
+type Code = "BAD_REQUEST" | "INTERNAL" | "NOT_FOUND" | "UNAUTHORIZED";
+const STATUS = { BAD_REQUEST: 400, INTERNAL: 500, NOT_FOUND: 404, UNAUTHORIZED: 401 };
 const TYPES: Record<string, string> = { js: "text/javascript", html: "text/html" };
 
 class App {
@@ -41,6 +41,11 @@ class App {
   waitsFor = (...names: Name[]) =>
     expect.poll(() => [...this.waiting.keys()].sort()).toEqual([...names].sort());
   shows = (heading: string) => expect(this.page.getByRole("heading")).toHaveText(heading);
+  /** Let the page do what it has to do now (100 rounds of timers). */
+  settle = () =>
+    this.page.evaluate(async () => {
+      for (let i = 0; i < 100; i++) await new Promise((resolve) => setTimeout(resolve));
+    });
   open = (path: string) => this.page.goto(path);
 }
 
@@ -87,6 +92,7 @@ const test = base.extend<{ app: App }, { files: Map<string, string | Uint8Array>
   },
 });
 declare const redirects: string[];
+declare const renders: number;
 declare const invalidate: (key: string) => void;
 
 test("sends every request before any is answered", async ({ app }) => {
@@ -136,6 +142,77 @@ test("one query failing shows error.tsx; Try again requests only that one", asyn
   await app.answer("stats");
   await app.shows("2 listed, 4 in total, Milk");
   expect(app.sent).toEqual({ list: 1, stats: 4, get: 1 });
+});
+
+const FAILURES = { INTERNAL: "Failed: stats failed", NOT_FOUND: "Not found", UNAUTHORIZED: "Log in" } as const;
+for (const code of ["INTERNAL", "NOT_FOUND", "UNAUTHORIZED"] as const) {
+  test(`a query failing with ${STATUS[code]} doesn't wait for one that hangs`, async ({ app }) => {
+    await app.open("/three");
+    await app.waitsFor("list", "stats", "get");
+    await app.answer("get");
+    const tries = code === "INTERNAL" ? 3 : 1;
+    for (let i = 0; i < tries; i++) {
+      await app.waitsFor("list", "stats");
+      await app.answer("stats", code);
+    }
+    await app.shows(FAILURES[code]);
+    await app.waitsFor("list"); // still not answered
+
+    // The late answer changes nothing on the page, but it is in the cache.
+    const answered = app.page.waitForResponse(/notes\.list/);
+    await app.answer("list");
+    await (await answered).finished();
+    await app.settle();
+    await app.shows(FAILURES[code]);
+    await app.page.getByRole("link", { name: "list" }).click();
+    await app.shows("2 listed");
+    expect(app.sent).toEqual({ list: 1, stats: tries, get: 1 });
+  });
+}
+
+test("Try again while a query hangs requests only the failed one, which may fail again", async ({ app }) => {
+  await app.open("/three");
+  await app.waitsFor("list", "stats", "get");
+  await app.answer("get");
+  await app.answer("stats", "BAD_REQUEST");
+  await app.shows("Failed: stats failed");
+  await app.page.getByRole("button", { name: "Try again" }).click();
+  await app.waitsFor("list", "stats");
+  await app.answer("stats", "NOT_FOUND");
+  await app.shows("Not found");
+  expect(app.sent).toEqual({ list: 1, stats: 2, get: 1 });
+});
+
+test("Try again while a query hangs: the page shows once both have answered", async ({ app }) => {
+  await app.open("/three");
+  await app.waitsFor("list", "stats", "get");
+  await app.answer("get");
+  await app.answer("stats", "BAD_REQUEST");
+  await app.shows("Failed: stats failed");
+  await app.page.getByRole("button", { name: "Try again" }).click();
+  await app.waitsFor("list", "stats");
+  await app.answer("stats");
+  await app.answer("list");
+  await app.shows("2 listed, 2 in total, Milk");
+  expect(app.sent).toEqual({ list: 1, stats: 2, get: 1 });
+});
+
+test("cached data whose refetch failed doesn't make the page render in a loop", async ({ app }) => {
+  await app.open("/stats");
+  await app.waitsFor("stats");
+  await app.answer("stats");
+  await app.shows("1 in total");
+  await app.page.evaluate(() => invalidate("notes.stats"));
+  await app.waitsFor("stats");
+  await app.answer("stats", "BAD_REQUEST");
+  await app.settle();
+  await app.page.getByRole("link", { name: "three" }).click();
+  await app.waitsFor("list", "get");
+  await app.settle();
+  expect(await app.page.evaluate(() => renders)).toBeLessThan(20);
+  await app.answer("list");
+  await app.answer("get");
+  await app.shows("2 listed, 1 in total, Milk");
 });
 
 for (const path of ["/three", "/single"]) {

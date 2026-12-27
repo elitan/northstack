@@ -156,8 +156,8 @@ version's section (`python3 scripts/release.py`).
   component. With 5 queries and a 50 ms round trip, opening such a page takes
   about 120 ms instead of 340 ms. Every query in `api` has a new `.query()` for
   it, with the same arguments as `.useQuery()`. Errors, `NOT_FOUND`, the
-  redirect to `/login`, polling and refetching work as with `useQuery`, except
-  that an error shows once all of them have answered.
+  redirect to `/login`, polling and refetching work as with `useQuery`; an
+  error shows as soon as one query fails.
 
   **Upgrade:** nothing to do: existing pages keep working unchanged. Optional,
   for faster pages:

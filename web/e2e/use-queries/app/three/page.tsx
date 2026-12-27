@@ -1,6 +1,11 @@
 import { api, useQueries } from "northstack";
 
+declare global {
+  var renders: number;
+}
+
 export default function Three() {
+  globalThis.renders = (globalThis.renders ?? 0) + 1;
   const [{ notes }, stats, note] = useQueries(
     api.notes.list.query({}),
     api.notes.stats.query(null),

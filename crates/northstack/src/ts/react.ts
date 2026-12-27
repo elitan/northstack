@@ -1,4 +1,10 @@
-import { QueryClient, useMutation as useTanstackMutation, useSuspenseQueries, useSuspenseQuery } from "@tanstack/react-query";
+import {
+  QueryClient,
+  useMutation as useTanstackMutation,
+  useQueryErrorResetBoundary,
+  useSuspenseQueries,
+  useSuspenseQuery,
+} from "@tanstack/react-query";
 import { call, type Input, type MutationName, type Output, type QueryName, RpcClientError } from "./client";
 
 /** One cache for the whole app. */
@@ -63,6 +69,14 @@ type QueryRequest<T> = {
 export function query<K extends QueryName>(name: K) {
   // `as string`: with no queries at all, K is `never` and has no methods.
   const path = (name as string).split(".");
+  const request = (input: Input<K>, options?: QueryOptions<K>): QueryRequest<Output<K>> => {
+    const interval = options?.refetchInterval;
+    return {
+      queryKey: [...path, input ?? null],
+      queryFn: ({ signal }) => call(name, input, { signal }),
+      refetchInterval: typeof interval === "function" ? (q) => interval(q.state.data) : interval,
+    };
+  };
   return {
     name,
     /**
@@ -70,23 +84,10 @@ export function query<K extends QueryName>(name: K) {
      * page's loading.tsx shows meanwhile) and returns it, never undefined.
      * Errors go to the page's error.tsx; NOT_FOUND shows not-found.tsx.
      */
-    useQuery: (input: Input<K>, options?: QueryOptions<K>): Output<K> => {
-      const interval = options?.refetchInterval;
-      return useSuspenseQuery<Output<K>, RpcClientError>({
-        queryKey: [...path, input ?? null],
-        queryFn: ({ signal }) => call(name, input, { signal }),
-        refetchInterval: typeof interval === "function" ? (q) => interval(q.state.data) : interval,
-      }).data;
-    },
+    useQuery: (input: Input<K>, options?: QueryOptions<K>): Output<K> =>
+      useSuspenseQuery(request(input, options)).data,
     /** The same query for `useQueries`, which loads several at once. */
-    query: (input: Input<K>, options?: QueryOptions<K>): QueryRequest<Output<K>> => {
-      const interval = options?.refetchInterval;
-      return {
-        queryKey: [...path, input ?? null],
-        queryFn: ({ signal }) => call(name, input, { signal }),
-        refetchInterval: typeof interval === "function" ? (q) => interval(q.state.data) : interval,
-      };
-    },
+    query: request,
     /** Call the procedure directly, outside React. */
     call: (input: Input<K>) => call(name, input),
   };
@@ -101,10 +102,25 @@ export function query<K extends QueryName>(name: K) {
  * ```
  *
  * Suspends until all have loaded, then returns their data in order, never
- * undefined. Errors, polling and refetching work as with `useQuery`.
+ * undefined. The first one to fail shows its error at once. Errors, polling
+ * and refetching work as with `useQuery`.
  */
 export function useQueries<T extends unknown[]>(...queries: { [I in keyof T]: QueryRequest<T[I]> }): T {
-  return useSuspenseQueries({ queries }).map((result) => result.data) as T;
+  const { isReset } = useQueryErrorResetBoundary();
+  const withoutData = () =>
+    queries
+      .map(({ queryKey }) => queryClient.getQueryCache().find({ queryKey }))
+      .filter((query) => query !== undefined && query.state.data === undefined);
+  // On its own, useSuspenseQueries throws an error only once every query has
+  // answered. So look for one first (not after "Try again", which refetches it),
+  // and suspend on a promise that also ends at the first failure.
+  const failed = isReset() ? undefined : withoutData().find((query) => query?.state.status === "error");
+  if (failed) throw failed.state.error;
+  try {
+    return useSuspenseQueries({ queries }).map((result) => result.data) as T;
+  } catch (thrown) {
+    throw thrown instanceof Promise ? Promise.all(withoutData().map((query) => query?.promise)) : thrown;
+  }
 }
 
 /**
