@@ -17,3 +17,4 @@ mod mail;
 mod realtime;
 mod schema;
 mod storage;
+mod uploads;

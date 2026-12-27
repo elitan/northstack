@@ -664,6 +664,12 @@ await api.profile.setAvatar.call({ fileId: uploaded.id });
   `Cache-Control`; scriptable types (`text/html`, `image/svg+xml`, JavaScript,
   XML) are always forced to `Content-Disposition: attachment`. Default size
   limit is 25 MiB (`Files::max_bytes`).
+- **Slow uploads:** `REQUEST_TIMEOUT_SECS` doesn't apply to `POST /files`. An
+  upload ends with a 408 when no data arrives for 30 s, or when it takes longer
+  than 30 s plus a second per 50 KB (0.4 Mbit/s): 25 MB may take about
+  9 minutes. The size is the `Content-Length`, or `max_bytes` without one.
+  Storing the file in S3 afterwards may take 60 s plus a second per 250 KB. A
+  proxy in front of the app has its own limits.
 - **Downloads:** streamed from disk or S3, so large files need no extra memory,
   and `REQUEST_TIMEOUT_SECS` only covers the time until the download starts.
   `Range` requests work (video seeking, resuming), and text formats are gzipped.
@@ -1159,7 +1165,7 @@ Configuration (environment):
 | `DB_MAX_CONNECTIONS` | `8` | Pool size (readers run in parallel; writers take turns) |
 | `WORKER_CONCURRENCY` | `8` | Concurrent jobs per process |
 | `MIGRATE_ON_START` | `true` | |
-| `REQUEST_TIMEOUT_SECS` | `30` | How long a request may take until its response starts; then it ends with a 408. Doesn't apply to a backup started in `/_admin` |
+| `REQUEST_TIMEOUT_SECS` | `30` | How long a request may take until its response starts; then it ends with a 408. Doesn't apply to file uploads (`POST /files`, see "Files") or to a backup started in `/_admin` |
 | `SHUTDOWN_TIMEOUT_SECS` | `5` | How long requests in flight may take to finish after SIGTERM (see "Stopping") |
 | `CPU_THREADS` | cores − 1 | Size of the `cpu::spawn` pool. Password hashing doesn't use that pool; it has as many threads of its own, at most 4 |
 | `LOG_FORMAT` | `json` | `pretty` for development |

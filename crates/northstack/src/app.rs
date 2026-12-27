@@ -119,7 +119,8 @@ pub struct Config {
     /// Max concurrent jobs in this process.
     #[arg(long, env = "WORKER_CONCURRENCY", default_value_t = 8)]
     pub worker_concurrency: usize,
-    /// Per-request timeout in seconds. Doesn't apply to a backup started in
+    /// Per-request timeout in seconds. Doesn't apply to file uploads
+    /// (`POST /files`), which have their own limits, or to a backup started in
     /// `/_admin`.
     #[arg(long, env = "REQUEST_TIMEOUT_SECS", default_value_t = 30)]
     pub request_timeout_secs: u64,
@@ -291,7 +292,10 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
         if let Some(extra) = self.routes.clone() {
             router = router.merge(extra.with_state(state));
         }
+        // Paths whose POST limits itself instead of having the request timeout.
+        let mut no_timeout = Vec::new();
         if let Some(files) = self.files.clone() {
+            no_timeout.push(crate::files::UPLOAD);
             let trusted = self
                 .auth
                 .as_ref()
@@ -304,8 +308,6 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
                 trusted,
             ));
         }
-        // Paths whose POST limits itself instead of having the request timeout.
-        let mut no_timeout = Vec::new();
         if let Some(admin) = self.admin.clone() {
             no_timeout.push(crate::admin::RUN_BACKUP);
             router = router.merge(crate::admin::router(
