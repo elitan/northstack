@@ -53,11 +53,19 @@ pub(crate) async fn delete_in_batches(
     let delete = delete_group_sql(table, filter);
     let mut deleted = 0;
     loop {
-        let query = sqlx::query_scalar::<_, i64>(AssertSqlSafe(find.as_str())).fetch_all(pool);
+        if stop.is_cancelled() {
+            return Ok(deleted);
+        }
+        // Not cancelled: a connection that is just being opened would go on
+        // without the pool, and still be open when the app exits.
+        let mut conn = pool.acquire().await?;
+        let query =
+            sqlx::query_scalar::<_, i64>(AssertSqlSafe(find.as_str())).fetch_all(&mut *conn);
         let Some(ids) = stop.run_until_cancelled(query).await else {
             return Ok(deleted);
         };
         let ids = ids?;
+        drop(conn);
         let mut rest = ids.as_slice();
         while !rest.is_empty() {
             let batch = delete_batch(pool, &delete, rest).await?;
