@@ -24,7 +24,7 @@ import React, {
   useState,
 } from "react";
 import { RpcClientError } from "./client";
-import { queryClient } from "./react";
+import { forgetFailedQueries, isStartingOver, queryClient } from "./react";
 
 type Comp = React.ComponentType<any>;
 type PageModule = { default: Comp };
@@ -185,11 +185,15 @@ const isUnauthorized = (e: unknown) => e instanceof RpcClientError && e.code ===
 const hasLoginRoute = routes.some((r) => r.pattern.length === 1 && r.pattern[0] === "login");
 
 function RedirectToLogin() {
+  const pathname = usePathname();
   useEffect(() => {
+    if (pathname !== location.pathname) return; // already on the way to another page
+    // The session is over: whoever logs in next must not see what it loaded.
+    queryClient.removeQueries({ type: "inactive" });
     const next = location.pathname + location.search;
     const href = next && next !== "/" ? `/login?next=${encodeURIComponent(next)}` : "/login";
     navigate(href, { replace: true });
-  }, []);
+  }, [pathname]);
   return null;
 }
 
@@ -205,14 +209,24 @@ const NotFoundPage = special["/app/not-found.tsx"]?.default ?? DefaultNotFound;
 const ErrorPage = special["/app/error.tsx"]?.default ?? DefaultError;
 const LoadingPage = special["/app/loading.tsx"]?.default ?? (() => null);
 
-type BoundaryProps = { children: React.ReactNode; reset: () => void; hold: () => boolean };
+type BoundaryProps = {
+  children: React.ReactNode;
+  pathname: string;
+  reset: () => void;
+  /** Around the page: it has to wait. Keep what's on screen (true) or show loading.tsx? */
+  hold?: (onScreen: boolean) => boolean;
+};
+type BoundaryState = { error: unknown; pathname: string };
 
-/** The page's error and loading states. */
-class Boundary extends Component<BoundaryProps, { error: unknown }> {
-  state = { error: null as unknown };
+/** The error and loading states of the page, or of the layouts around it. */
+class Boundary extends Component<BoundaryProps, BoundaryState> {
+  state: BoundaryState = { error: null, pathname: this.props.pathname };
   onScreen = { current: false };
   static getDerivedStateFromError(error: unknown) {
     return { error };
+  }
+  static getDerivedStateFromProps({ pathname }: BoundaryProps, state: BoundaryState) {
+    return pathname === state.pathname ? null : { error: null, pathname };
   }
   componentDidMount() {
     this.onScreen.current = true;
@@ -220,11 +234,12 @@ class Boundary extends Component<BoundaryProps, { error: unknown }> {
   render() {
     const { error } = this.state;
     if (error === null) {
-      const fallback = <Fallback onScreen={this.onScreen} hold={this.props.hold} />;
+      const { hold } = this.props;
+      const fallback = hold ? <Fallback onScreen={this.onScreen} hold={hold} /> : <LayoutsFallback />;
       return <Suspense fallback={fallback}>{this.props.children}</Suspense>;
     }
     if (isNotFound(error)) return <NotFoundPage />;
-    if (isUnauthorized(error) && hasLoginRoute && location.pathname !== "/login") {
+    if (isUnauthorized(error) && hasLoginRoute && this.props.pathname !== "/login") {
       return <RedirectToLogin />;
     }
     const retry = () => {
@@ -244,9 +259,23 @@ const forever = new Promise<never>(() => {});
 // Suspending the fallback too makes React keep what's on screen instead, and
 // useNavigation shows loading.tsx if it takes long. (Thrown, not use(): React
 // must give this render up and start again when the page's own promise resolves.)
-function Fallback({ onScreen, hold }: { onScreen: { current: boolean }; hold: () => boolean }) {
-  if (onScreen.current || !hold()) return <LoadingPage />;
-  throw forever;
+function Fallback({ onScreen, hold }: { onScreen: { current: boolean }; hold: (onScreen: boolean) => boolean }) {
+  if (!isStartingOver() && !layoutsHidden && hold(onScreen.current)) throw forever;
+  return <LoadingPage />;
+}
+
+let layoutsHidden = false;
+
+// Layouts that load data keep what's on screen while they wait, except after a
+// session change: that's the previous user's or organization's. While they're
+// hidden, the page in them must not be held: React would never try it again.
+function LayoutsFallback() {
+  useLayoutEffect(() => {
+    layoutsHidden = true;
+    return () => void (layoutsHidden = false);
+  }, []);
+  if (!isStartingOver() && !layoutsHidden) throw forever;
+  return <LoadingPage />;
 }
 
 // --- rendering -------------------------------------------------------------------
@@ -300,8 +329,9 @@ function useNavigation() {
         clearTimeout(timer);
         if (holdUntil !== null) blocked = false;
       },
-      /** The new page has to wait. Returns false if it's too late to keep the old one. */
-      hold: () => {
+      /** The page has to wait. Returns false if it's on screen already, or it's too late to keep the old one. */
+      hold: (onScreen: boolean) => {
+        if (onScreen) return false;
         if (holdUntil !== null) startTimer(holdUntil - performance.now());
         return !blocked;
       },
@@ -318,6 +348,7 @@ function useNavigation() {
           if (toTop && samePath) scrollTo(0, 0);
           scrollToTop = toTop && !samePath;
           forgetFailedPages();
+          if (!samePath) forgetFailedQueries();
           // New search params keep the page, however long they take. A page left
           // in a mutation's onSuccess goes at once: its queries refetch next, and
           // may be about something that was just deleted.
@@ -354,7 +385,7 @@ function Router() {
   ) : (
     <QueryErrorResetBoundary>
       {({ reset }) => (
-        <Boundary key={pathname} reset={reset} hold={nav.hold}>
+        <Boundary key={pathname} pathname={pathname} reset={reset} hold={nav.hold}>
           {m ? <RoutePage page={m.route.page} params={params} searchParams={searchParams} /> : <NotFoundPage />}
         </Boundary>
       )}
@@ -368,7 +399,13 @@ function Router() {
     <UrlContext.Provider value={url}>
       <ParamsContext.Provider value={params}>
         <OnShow path={pathname} onShow={nav.onShow} />
-        {node}
+        <QueryErrorResetBoundary>
+          {({ reset }) => (
+            <Boundary pathname={pathname} reset={reset}>
+              {node}
+            </Boundary>
+          )}
+        </QueryErrorResetBoundary>
       </ParamsContext.Provider>
     </UrlContext.Provider>
   );
