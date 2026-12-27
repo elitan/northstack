@@ -217,6 +217,8 @@ type BoundaryProps = {
   reset: () => void;
   /** Around the page: it has to wait. Keep what's on screen (true) or show loading.tsx? */
   hold?: (onScreen: boolean) => boolean;
+  /** Around the layouts: one of them has to wait. */
+  onWait?: () => void;
 };
 type BoundaryState = { error: unknown; pathname: string };
 
@@ -236,8 +238,8 @@ class Boundary extends Component<BoundaryProps, BoundaryState> {
   render() {
     const { error } = this.state;
     if (error === null) {
-      const { hold } = this.props;
-      const fallback = hold ? <Fallback onScreen={this.onScreen} hold={hold} /> : <LayoutsFallback />;
+      const { hold, onWait } = this.props;
+      const fallback = hold ? <Fallback onScreen={this.onScreen} hold={hold} /> : <LayoutsFallback onWait={onWait} />;
       return <Suspense fallback={fallback}>{this.props.children}</Suspense>;
     }
     if (isNotFound(error)) return <NotFoundPage />;
@@ -271,11 +273,12 @@ let layoutsHidden = false;
 // Layouts that load data keep what's on screen while they wait, except after a
 // session change: that's the previous user's or organization's. While they're
 // hidden, the page in them must not be held: React would never try it again.
-function LayoutsFallback() {
+function LayoutsFallback({ onWait }: { onWait?: () => void }) {
   useLayoutEffect(() => {
     layoutsHidden = true;
     return () => void (layoutsHidden = false);
   }, []);
+  onWait?.();
   if (!isStartingOver() && !layoutsHidden) throw forever;
   return <LoadingPage />;
 }
@@ -293,6 +296,12 @@ function RoutePage({ page, ...props }: { page: Lazy } & PageProps) {
 /** Runs `onShow` when `path` appears, before the effects of the page after it (so autoFocus can still scroll). */
 function OnShow({ path, onShow }: { path: string; onShow: (path: string) => void }) {
   useLayoutEffect(() => onShow(path), [path, onShow]);
+  return null;
+}
+
+/** Rendered last: what comes before it is done, or waits in a <Suspense> of the app's own. */
+function End({ onEnd }: { onEnd: () => void }) {
+  onEnd();
   return null;
 }
 
@@ -344,6 +353,10 @@ function useNavigation() {
           startTimer(holdUntil - performance.now());
         }
         return !blocked;
+      },
+      /** React got as far as it can, or a layout has to wait: the next render isn't React starting over. */
+      onWait: () => {
+        if (holdUntil !== null) blocked = rendering = false;
       },
       /** `path` is on screen now, as the page or as loading.tsx. */
       onShow: (path: string) => {
@@ -412,11 +425,12 @@ function Router() {
         <OnShow path={pathname} onShow={nav.onShow} />
         <QueryErrorResetBoundary>
           {({ reset }) => (
-            <Boundary pathname={pathname} reset={reset}>
+            <Boundary pathname={pathname} reset={reset} onWait={nav.onWait}>
               {node}
             </Boundary>
           )}
         </QueryErrorResetBoundary>
+        <End onEnd={nav.onWait} />
       </ParamsContext.Provider>
     </UrlContext.Provider>
   );

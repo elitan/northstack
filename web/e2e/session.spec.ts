@@ -1,9 +1,10 @@
 // Framework test (not copied into apps): when another user or organization
 // becomes active, nothing loaded before may show, and a login leads back to the
-// page that asked for it. And a query that failed is asked again on the next
-// visit. The example has no login, so this builds a small app
-// with the framework's client and pages of its own. The test answers for the
-// server, and only when it wants to, so nothing depends on how fast anything is.
+// page that asked for it. A query that failed is asked again on the next visit.
+// And a page in a layout that loads data opens as soon as it can. The example
+// has no login and no such layout, so this builds a small app with the
+// framework's client and pages of its own. The test answers for the server, and
+// only when it wants to, so nothing depends on how fast anything is.
 import { expect as baseExpect, test as base, type BrowserContext, type Page, type Route } from "@playwright/test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -37,6 +38,21 @@ const FILES = {
     import { query } from "../../northstack/react";
     const header = query("test.header" as never) as any;
     export default ({ children }: LayoutProps) => <><p>header: {header.useQuery(null)}</p>{children}</>;`,
+  // A layout with a part of its own that loads two things, one after the other.
+  "app/p/layout.tsx": `
+    import { Suspense } from "react";
+    import { useParams, type LayoutProps } from "northstack";
+    import { query } from "../../northstack/react";
+    const one = query("test.one" as never) as any;
+    const two = query("test.two" as never) as any;
+    function Part() {
+      const { id } = useParams();
+      return <p>part {id}: {two.useQuery([id, one.useQuery(id)])}</p>;
+    }
+    export default ({ children }: LayoutProps) => <><Suspense fallback="part…"><Part /></Suspense>{children}</>;`,
+  "app/p/[id]/page.tsx": `
+    import type { PageProps } from "northstack";
+    export default ({ params }: PageProps) => <><h1>Item {params.id}</h1><a href="/p/2">to 2</a></>;`,
   ...Object.fromEntries(
     ["(in)/a", "(in)/b", "c"].map((dir) => {
       const name = dir.at(-1);
@@ -376,6 +392,56 @@ test("live updates move to a new connection", async ({ page, server }) => {
     for (const s of streams.slice(before)) send(s, "test.a");
   }, before);
   await expect.poll(() => server.queries.slice(length)).toEqual(["test.a ann@2"]);
+});
+
+// Once React has shown a fallback, it holds the content back until 300 ms have
+// passed. The router avoids that, also when a layout takes over 100 ms. In these
+// tests such content never appears: long timers don't run after `stopLongTimers`.
+async function openTimed(page: Page, server: Server, path: string) {
+  server.user = "ann";
+  await page.addInitScript(() => {
+    const realSetTimeout = window.setTimeout;
+    const setTimeout = (run: () => void, ms = 0) =>
+      ms > 20 && document.title === "no long timers" ? 0 : realSetTimeout(run, ms);
+    Object.assign(window, { setTimeout });
+  });
+  await page.goto(path);
+}
+const stopLongTimers = (page: Page) => page.evaluate(() => void (document.title = "no long timers"));
+
+test("a page in a slow layout opens as soon as its data is there", async ({ page, server }) => {
+  await openTimed(page, server, "/");
+  await expect(heading(page, "Home")).toBeVisible();
+  server.hold = true;
+  await go(page, "a");
+  await expect.poll(() => server.held.length).toBe(1); // the layout's query
+  await page.waitForTimeout(150);
+  await expect(heading(page, "Home")).toBeVisible();
+
+  await stopLongTimers(page);
+  await server.release("ann@1");
+  await expect(page.getByText("header: ann@1")).toBeVisible();
+  await expect(page.getByText("Loading", { exact: true })).toBeVisible();
+  await expect.poll(() => server.held.length).toBe(1); // the page's query
+  await server.release();
+  await expect(heading(page, "a: ann@1")).toBeVisible();
+});
+
+test("a slow part of a layout, in a <Suspense> of its own, shows as soon as its data is there", async ({ page, server }) => {
+  await openTimed(page, server, "/p/1");
+  await expect(page.getByText("part 1: ann@1")).toBeVisible();
+  server.hold = true;
+  await go(page, "2");
+  await expect.poll(() => server.held.length).toBe(1);
+  await page.waitForTimeout(150);
+  await expect(heading(page, "Item 1")).toBeVisible();
+
+  await stopLongTimers(page);
+  await server.release("ann@1");
+  await expect.poll(() => server.held.length).toBe(1);
+  await server.release();
+  await expect(page.getByText("part 2: ann@1")).toBeVisible();
+  await expect(heading(page, "Item 2")).toBeVisible();
 });
 
 test("removing somebody else keeps the page", async ({ page, server }) => {
