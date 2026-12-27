@@ -12,16 +12,23 @@
 //! - `BACKUP_SCHEDULE`: cron expression in UTC (default `"0 0 3 * * *"`, daily at 03:00 UTC).
 //! - `BACKUP_KEEP`: number of recent backups to retain in storage (default `14`).
 
+use std::collections::HashMap;
+use std::future::poll_fn;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::{Context, bail, ensure};
 use chrono::{DateTime, Utc};
+use futures_core::Stream;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::sync::OwnedMutexGuard;
 use ts_rs::TS;
 
 use crate::jobs::{Job, Jobs};
-use crate::storage::{Storage, s3_from_env};
+use crate::storage::{Opened, Storage, s3_from_env};
 
 const SQLITE_MAGIC: &[u8] = b"SQLite format 3\0";
 
@@ -140,9 +147,31 @@ pub async fn snapshot(pool: &SqlitePool, dest: &Path) -> anyhow::Result<u64> {
     Ok(meta.len())
 }
 
+/// Whoever holds this lock is backing up `pool`'s database. One backup at a time
+/// is enough: each needs a connection, and the database's size on disk and in
+/// memory.
+pub(crate) fn turn(pool: &SqlitePool) -> Arc<tokio::sync::Mutex<()>> {
+    static TURNS: LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
+        LazyLock::new(Default::default);
+    let database = pool.connect_options().get_filename().to_path_buf();
+    let mut turns = TURNS.lock().expect("no panic while locked");
+    turns.entry(database).or_default().clone()
+}
+
 /// Take a live `VACUUM INTO` snapshot, upload it to `cfg.storage`, record it in
-/// `northstack_backups`, and prune backups older than `cfg.keep`.
+/// `northstack_backups`, and prune backups older than `cfg.keep`. Waits while
+/// this process is already backing up the same database.
 pub async fn run(pool: &SqlitePool, cfg: &BackupConfig) -> anyhow::Result<BackupRecord> {
+    let turn = turn(pool).lock_owned().await;
+    run_in_turn(pool, cfg, turn).await
+}
+
+/// [`run`] for a caller that already has the [`turn`].
+pub(crate) async fn run_in_turn(
+    pool: &SqlitePool,
+    cfg: &BackupConfig,
+    _turn: OwnedMutexGuard<()>,
+) -> anyhow::Result<BackupRecord> {
     let ts = Utc::now().format("%Y%m%dT%H%M%S_%3fZ");
     let prefix = cfg.prefix.trim_matches('/');
     let key = if prefix.is_empty() {
@@ -199,21 +228,41 @@ pub async fn run(pool: &SqlitePool, cfg: &BackupConfig) -> anyhow::Result<Backup
 
 /// Download a backup snapshot from `storage` and atomically replace `target_db`.
 /// Removes any stale `-wal` and `-shm` sidecar files alongside `target_db`.
+/// Until the whole snapshot has arrived, nothing is changed.
 pub async fn restore(storage: &Storage, key: &str, target_db: &Path) -> anyhow::Result<u64> {
-    let obj = storage
-        .get(key)
-        .await?
-        .with_context(|| format!("backup {key:?} not found in storage"))?;
-    ensure!(
-        obj.bytes.len() >= SQLITE_MAGIC.len() && obj.bytes.starts_with(SQLITE_MAGIC),
-        "backup {key:?} is not a valid SQLite database file"
-    );
+    let Opened::Found(obj) = storage.open(key, None, None).await? else {
+        bail!("backup {key:?} not found in storage");
+    };
 
     if let Some(parent) = target_db.parent().filter(|p| !p.as_os_str().is_empty()) {
         tokio::fs::create_dir_all(parent).await?;
     }
     let tmp = TempFile(target_db.with_extension(format!("restore-{}", uuid::Uuid::new_v4())));
-    tokio::fs::write(&tmp.0, &obj.bytes).await?;
+    let mut file = tokio::fs::File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&tmp.0)
+        .await?;
+    // However long it takes, as long as data keeps coming. Fails if the download
+    // ends early.
+    let mut data = obj.body.into_data_stream();
+    while let Some(chunk) = poll_fn(|cx| Pin::new(&mut data).poll_next(cx)).await {
+        let chunk = chunk.with_context(|| {
+            format!("downloading backup {key:?} failed; the database is unchanged")
+        })?;
+        file.write_all(&chunk).await?;
+    }
+    file.sync_all().await?;
+    let mut start = Vec::new();
+    file.rewind().await?;
+    file.take(SQLITE_MAGIC.len() as u64)
+        .read_to_end(&mut start)
+        .await?;
+    ensure!(
+        start == SQLITE_MAGIC,
+        "backup {key:?} is not a valid SQLite database file"
+    );
 
     // Remove stale WAL/SHM files before swapping the database file.
     for suffix in ["-wal", "-shm"] {
@@ -222,7 +271,7 @@ pub async fn restore(storage: &Storage, key: &str, target_db: &Path) -> anyhow::
         let _ = tokio::fs::remove_file(&p).await;
     }
     tokio::fs::rename(&tmp.0, target_db).await?;
-    Ok(obj.bytes.len() as u64)
+    Ok(obj.len)
 }
 
 /// Find the most recent `.db` backup key in `storage` under `prefix`.

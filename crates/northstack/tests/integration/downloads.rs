@@ -25,11 +25,11 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Fails a test that hangs; how long things take never decides a result.
 const HANGS: Duration = Duration::from_secs(120);
 
-type Chunk = Result<Bytes, std::io::Error>;
+pub type Chunk = Result<Bytes, std::io::Error>;
 /// Announced length and the chunks to send.
 type Script = (usize, mpsc::Receiver<Chunk>);
 
-struct ChannelStream(mpsc::Receiver<Chunk>);
+pub struct ChannelStream(pub mpsc::Receiver<Chunk>);
 
 impl futures_core::Stream for ChannelStream {
     type Item = Chunk;
@@ -101,14 +101,14 @@ async fn s3_object(
         .into_response()
 }
 
-async fn serve(router: axum::Router) -> String {
+pub async fn serve(router: axum::Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await });
     url
 }
 
-fn s3_at(endpoint: String) -> Storage {
+pub fn s3_at(endpoint: String) -> Storage {
     Storage::s3(S3Config {
         endpoint,
         bucket: "bucket".into(),

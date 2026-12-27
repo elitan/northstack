@@ -409,7 +409,7 @@ async fn download_http(
         let obj = match st
             .config
             .storage
-            .open(&key, rec.size_bytes as u64, range)
+            .open(&key, Some(rec.size_bytes as u64), range)
             .await
         {
             Ok(Opened::Found(obj)) => obj,
