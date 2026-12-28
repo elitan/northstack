@@ -10,6 +10,8 @@ version's section (`python3 scripts/release.py`).
 
 ## Unreleased
 
+## 0.6.0
+
 - A page whose code didn't load recovers. A page first opened while offline kept
   its error page until the user pressed "Try again"; now it opens by itself when
   the network is back. "Try again" also never worked when a deploy had removed
